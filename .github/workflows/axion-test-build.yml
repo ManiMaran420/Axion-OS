@@ -9,6 +9,7 @@ on:
       - 'lib/**'
       - 'compile.sh'
       - 'packages/**'
+      - 'firmware/r3mini/stack/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,9 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Build current Noble minimal image using Armbian
+      - name: Build Noble R3 stack image
         run: |
-          sudo ./compile.sh build BOARD=bananapir3mini BRANCH=current RELEASE=noble BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no
+          sudo bash firmware/r3mini/stack/build.sh
       - name: Record candidate provenance and checksums
         run: |
           set -euo pipefail

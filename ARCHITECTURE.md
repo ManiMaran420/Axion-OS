@@ -26,3 +26,7 @@ The target is community supported. It uses the Filogic family, current kernel br
 Keep existing bootloader and recovery procedures. Test modified storage configurations on recoverable hardware before release.
 
 See the [original build guide](UPSTREAM.md).
+
+## R3 router and NAS stack (TEST)
+
+See the [R3 stack](firmware/r3mini/stack/README.md). Armbian hosts the drivers, BananaWRT routes traffic, and CasaOS serves NAS and apps. The firmware supplies a WRT staging utility without changing live networking.
