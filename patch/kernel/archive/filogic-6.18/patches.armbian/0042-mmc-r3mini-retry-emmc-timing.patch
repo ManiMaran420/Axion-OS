@@ -1,31 +1,30 @@
 Subject: [PATCH] mmc: retry R3 Mini eMMC initialization with reduced limits
 
 Retry timing failures before card registration. Preserve the selected limits
-until the next probe. Do not enable HS400.
+until the next probe. Try HS400 before HS200 and lower modes.
 
 ---
 diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
+index f9f083d..d01fa46 100644
 --- a/drivers/mmc/core/mmc.c
 +++ b/drivers/mmc/core/mmc.c
-@@ -726,13 +726,10 @@
+@@ -726,14 +726,11 @@ static int mmc_read_ext_csd(struct mmc_card *card)
  	return err;
  }
  
 -static int mmc_compare_ext_csds(struct mmc_card *card, unsigned bus_width)
--{
--	u8 *bw_ext_csd;
--	int err;
--
++static int mmc_compare_ext_csds(struct mmc_card *card)
+ {
+ 	u8 *bw_ext_csd;
+ 	int err;
+ 
 -	if (bus_width == MMC_BUS_WIDTH_1)
 -		return 0;
-+static int mmc_compare_ext_csds(struct mmc_card *card)
-+{
-+	u8 *bw_ext_csd;
-+	int err;
- 
+-
  	err = mmc_get_ext_csd(card, &bw_ext_csd);
  	if (err)
-@@ -1071,7 +1068,8 @@
+ 		return err;
+@@ -1071,7 +1068,8 @@ static int mmc_select_bus_width(struct mmc_card *card)
  		 * against ext_csd at new bus width
  		 */
  		if (!(host->caps & MMC_CAP_BUS_WIDTH_TEST))
@@ -35,7 +34,7 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  		else
  			err = mmc_bus_test(card, bus_width);
  
-@@ -1617,7 +1615,7 @@
+@@ -1617,7 +1615,7 @@ static int mmc_hs200_tuning(struct mmc_card *card)
   * we're trying to reinitialise.
   */
  static int mmc_init_card(struct mmc_host *host, u32 ocr,
@@ -44,68 +43,41 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  {
  	struct mmc_card *card;
  	int err;
-@@ -1831,33 +1829,49 @@
+@@ -1831,7 +1829,7 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
  	 */
  	err = mmc_select_timing(card);
  	if (err)
 -		goto free_card;
--
--	if (mmc_card_hs200(card)) {
--		host->doing_init_tune = 1;
--
--		err = mmc_hs200_tuning(card);
--		if (!err)
--			err = mmc_select_hs400(card);
--
--		host->doing_init_tune = 0;
--
--		if (err)
--			goto free_card;
--	} else if (mmc_card_hs400es(card)) {
--		if (host->ops->execute_hs400_tuning) {
--			err = host->ops->execute_hs400_tuning(host, card);
--			if (err)
--				goto free_card;
--		}
--	} else {
--		/* Select the desired bus width optionally */
--		err = mmc_select_bus_width(card);
--		if (err > 0 && mmc_card_hs(card)) {
--			err = mmc_select_hs_ddr(card);
--			if (err)
--				goto free_card;
--		}
 +		goto timing_error;
-+
-+	if (mmc_card_hs200(card)) {
-+		host->doing_init_tune = 1;
-+
-+		err = mmc_hs200_tuning(card);
-+		if (!err)
-+			err = mmc_select_hs400(card);
-+
-+		host->doing_init_tune = 0;
-+
-+		if (err)
+ 
+ 	if (mmc_card_hs200(card)) {
+ 		host->doing_init_tune = 1;
+@@ -1843,23 +1841,39 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
+ 		host->doing_init_tune = 0;
+ 
+ 		if (err)
+-			goto free_card;
 +			goto timing_error;
-+	} else if (mmc_card_hs400es(card)) {
-+		if (host->ops->execute_hs400_tuning) {
-+			err = host->ops->execute_hs400_tuning(host, card);
-+			if (err)
+ 	} else if (mmc_card_hs400es(card)) {
+ 		if (host->ops->execute_hs400_tuning) {
+ 			err = host->ops->execute_hs400_tuning(host, card);
+ 			if (err)
+-				goto free_card;
 +				goto timing_error;
-+		}
-+	} else {
-+		/* Select the desired bus width optionally */
-+		err = mmc_select_bus_width(card);
+ 		}
+ 	} else {
+ 		/* Select the desired bus width optionally */
+ 		err = mmc_select_bus_width(card);
 +		if (err < 0 && retry_timing)
 +			goto timing_error;
-+		if (err > 0 && mmc_card_hs(card)) {
-+			err = mmc_select_hs_ddr(card);
-+			if (err)
+ 		if (err > 0 && mmc_card_hs(card)) {
+ 			err = mmc_select_hs_ddr(card);
+ 			if (err)
+-				goto free_card;
 +				goto timing_error;
-+		}
-+	}
-+
+ 		}
+ 	}
+ 
 +	/* Validate the selected mode before enabling cache or CQE. */
 +	if (retry_timing && mmc_card_can_ext_csd(card)) {
 +		if ((card->mmc_avail_type & EXT_CSD_CARD_TYPE_HS200) &&
@@ -118,10 +90,12 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
 +		err = mmc_compare_ext_csds(card);
 +		if (err)
 +			goto timing_error;
- 	}
- 
++	}
++
  	/*
-@@ -1963,6 +1977,9 @@
+ 	 * Choose the power class with selected bus interface
+ 	 */
+@@ -1963,6 +1977,9 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
  
  	return 0;
  
@@ -131,7 +105,7 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  free_card:
  	if (!oldcard)
  		mmc_remove_card(card);
-@@ -2218,7 +2235,7 @@
+@@ -2218,7 +2235,7 @@ static int _mmc_resume(struct mmc_host *host)
  		goto out;
  
  	mmc_power_up(host, host->card->ocr);
@@ -140,7 +114,7 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  	mmc_card_clr_suspended(host->card);
  
  out:
-@@ -2327,7 +2344,7 @@
+@@ -2327,7 +2344,7 @@ static int _mmc_hw_reset(struct mmc_host *host)
  		mmc_power_cycle(host, card->ocr);
  		mmc_pwrseq_reset(host);
  	}
@@ -149,7 +123,7 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  }
  
  /**
-@@ -2397,6 +2414,103 @@
+@@ -2397,6 +2414,110 @@ static const struct mmc_bus_ops mmc_ops = {
  /*
   * Starting point for MMC card init.
   */
@@ -162,19 +136,23 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
 +	static const struct {
 +		unsigned int width;
 +		unsigned int clock;
++		bool hs400;
 +		bool hs200;
 +		bool hs;
 +	} profiles[] = {
-+		{ 8, 200000000, true, true },
-+		{ 8, 104000000, true, true },
-+		{ 4, 200000000, true, true },
-+		{ 4, 104000000, true, true },
-+		{ 8,  80000000, true, true },
-+		{ 4,  80000000, true, true },
-+		{ 8,  52000000, false, true },
-+		{ 4,  52000000, false, true },
-+		{ 1,  52000000, false, true },
-+		{ 1,  26000000, false, false },
++		{ 8, 200000000, true, true, true },
++		{ 8, 104000000, true, true, true },
++		{ 8,  80000000, true, true, true },
++		{ 8, 200000000, false, true, true },
++		{ 8, 104000000, false, true, true },
++		{ 4, 200000000, false, true, true },
++		{ 4, 104000000, false, true, true },
++		{ 8,  80000000, false, true, true },
++		{ 4,  80000000, false, true, true },
++		{ 8,  52000000, false, false, true },
++		{ 4,  52000000, false, false, true },
++		{ 1,  52000000, false, false, true },
++		{ 1,  26000000, false, false, false },
 +	};
 +	unsigned int caps = host->caps, caps2 = host->caps2;
 +	unsigned int f_max = host->f_max;
@@ -196,9 +174,11 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
 +			host->caps &= ~MMC_CAP_8_BIT_DATA;
 +		if (profiles[i].width < 4)
 +			host->caps &= ~(MMC_CAP_4_BIT_DATA | MMC_CAP_DDR);
++		/* Do not retry HS400 on an HS200-only profile. */
++		if (!profiles[i].hs400)
++			host->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
 +		if (!profiles[i].hs200)
-+			host->caps2 &= ~(MMC_CAP2_HS200 | MMC_CAP2_HS400 |
-+					 MMC_CAP2_HS400_ES);
++			host->caps2 &= ~MMC_CAP2_HS200;
 +		if (!profiles[i].hs)
 +			host->caps &= ~(MMC_CAP_MMC_HIGHSPEED | MMC_CAP_DDR);
 +
@@ -212,9 +192,9 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
 +				break;
 +		}
 +
-+		pr_info("%s: eMMC trial %u: up to %u-bit, %u Hz\n",
++		pr_info("%s: eMMC trial %u: up to %u-bit, %u Hz, HS400=%d\n",
 +			mmc_hostname(host), i + 1, profiles[i].width,
-+			host->f_max);
++			host->f_max, profiles[i].hs400);
 +		retry = false;
 +		err = mmc_init_card(host, ocr, NULL, &retry);
 +		if (!err) {
@@ -223,11 +203,12 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
 +				host->caps &= ~MMC_CAP_8_BIT_DATA;
 +			if (host->ios.bus_width == MMC_BUS_WIDTH_1)
 +				host->caps &= ~(MMC_CAP_4_BIT_DATA | MMC_CAP_DDR);
-+			if (!mmc_card_hs200(host->card) &&
-+			    !mmc_card_hs400(host->card) &&
-+			    !mmc_card_hs400es(host->card))
-+				host->caps2 &= ~(MMC_CAP2_HS200 | MMC_CAP2_HS400 |
-+						 MMC_CAP2_HS400_ES);
++			if (!mmc_card_hs400(host->card) &&
++			    !mmc_card_hs400es(host->card)) {
++				host->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
++				if (!mmc_card_hs200(host->card))
++					host->caps2 &= ~MMC_CAP2_HS200;
++			}
 +			if (host->ios.timing == MMC_TIMING_LEGACY)
 +				host->caps &= ~(MMC_CAP_MMC_HIGHSPEED |
 +						MMC_CAP_DDR);
@@ -253,7 +234,7 @@ diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
  int mmc_attach_mmc(struct mmc_host *host)
  {
  	int err;
-@@ -2438,7 +2552,7 @@
+@@ -2438,7 +2559,7 @@ int mmc_attach_mmc(struct mmc_host *host)
  	/*
  	 * Detect and init the card.
  	 */

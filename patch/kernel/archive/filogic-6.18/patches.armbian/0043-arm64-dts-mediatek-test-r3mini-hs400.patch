@@ -1,0 +1,36 @@
+Subject: [PATCH] arm64: dts: mediatek: test R3 Mini HS400
+
+Enable HS400 at 1.8 V. Use the R3 Mini OpenWrt data strobe delay.
+Reset HS400 tuning state before retrying a lower mode.
+
+---
+diff --git a/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
+index c83a643..413965c 100644
+--- a/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
++++ b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
+@@ -179,7 +179,8 @@
+ 	cap-mmc-highspeed;
+ 	cap-mmc-hw-reset;
+ 	mmc-hs200-1_8v;
+-	no-mmc-hs400;
++	mmc-hs400-1_8v;
++	hs400-ds-delay = <0x14014>;
+ 	no-sd;
+ 	no-sdio;
+ 	non-removable;
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 69717ef..3ec9036 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -2146,6 +2146,11 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
+ 		}
+ 		break;
+ 	case MMC_POWER_OFF:
++		/* Start the next R3 Mini probe without HS400 tuning state. */
++		if (of_machine_is_compatible("bananapi,bpi-r3mini")) {
++			host->hs400_mode = false;
++			host->hs400_tuning = false;
++		}
+ 		if (!IS_ERR(mmc->supply.vmmc))
+ 			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, 0);
+ 
