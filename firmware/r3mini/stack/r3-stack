@@ -3,6 +3,9 @@
 set -euo pipefail
 name=axion-wrt-test
 net=axion-wrt-test
+payload=/usr/share/axion/router
+credential=/var/lib/axion/router-password
+image_tag=axion-bananawrt:embedded
 label=org.axion.stack=isolated-test
 fail() { echo "r3-stack: $*" >&2; exit 1; }
 require_root() { [[ $EUID -eq 0 ]] || fail 'Run as root.'; }
@@ -16,16 +19,17 @@ status() {
     command -v iw >/dev/null && iw dev || true
     command -v mmcli >/dev/null && mmcli -L || true
     echo '=== Services ==='
-    for svc in NetworkManager docker casaos-gateway ModemManager; do
+    for svc in NetworkManager docker casaos-gateway ModemManager axion-router; do
         printf '%s: ' "$svc"
         systemctl is-active "$svc" || true
     done
     echo '=== Router containers ==='
     docker ps -a --format '{{.Names}} {{.Status}} {{.Networks}}' || true
 }
-stage() {
+stage() (
     require_root
-    local image="${1:-}" arch i created_net=0 created_container=0
+    local image="${1:-}" arch i work password hash
+    local created_net=0 created_container=0 created_credential=0
     [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Supply a trusted local image ID (sha256:...).'
     [[ $(uname -m) == aarch64 ]] || fail 'ARM64 target required.'
     arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
@@ -44,11 +48,16 @@ for route in json.load(sys.stdin):
     if network.version==4 and target.overlaps(network):
         sys.exit("Stage subnet overlaps an existing host route: "+dst)
 '
+    [[ ! -e "$credential" ]] || fail 'Existing router password file; inspect before replacing.'
+    install -d -m 0700 /var/lib/axion
+    work=$(mktemp -d)
     cleanup_failed() {
         local rc=$?
+        rm -rf -- "$work"
         if (( rc != 0 )); then
             if (( created_container )); then docker rm -f "$name" >/dev/null || true; fi
             if (( created_net )); then docker network rm "$net" >/dev/null || true; fi
+            if (( created_credential )); then rm -f -- "$credential"; fi
         fi
     }
     trap cleanup_failed EXIT
@@ -57,14 +66,28 @@ for route in json.load(sys.stdin):
     created_net=1
     docker create --pull=never --name "$name" --label "$label" --network "$net" \
         --ip 192.168.61.1 --cap-add NET_ADMIN --security-opt no-new-privileges=true \
-        --restart=no "$image" >/dev/null
+        --tmpfs /tmp:rw,nosuid,nodev,size=64m --restart=no "$image" >/dev/null
     created_container=1
+    # Set a per-device password before the router starts.
+    umask 077
+    docker cp "$name:/etc/shadow" "$work/shadow"
+    [[ -f "$work/shadow" && ! -L "$work/shadow" ]]
+    [[ $(grep -c '^root:' "$work/shadow") == 1 ]]
+    password=$(openssl rand -hex 24)
+    hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+    [[ "$hash" == '$6$'* ]] || fail 'Password hashing failed.'
+    awk -F: -v OFS=: -v hash="$hash" '$1=="root" {$2=hash} {print}' \
+        "$work/shadow" > "$work/shadow.new"
+    chmod 0600 "$work/shadow.new"
+    docker cp "$work/shadow.new" "$name:/etc/shadow"
+    printf '%s\n' "$password" > "$work/password"
+    unset password hash
     docker start "$name" >/dev/null
     for i in $(seq 30); do
-        if docker exec "$name" uci -q get network.lan >/dev/null 2>&1; then break; fi
+        if docker exec "$name" ubus call network.interface.lan status >/dev/null 2>&1; then break; fi
         sleep 1
     done
-    docker exec "$name" uci -q get network.lan >/dev/null
+    docker exec "$name" ubus call network.interface.lan status >/dev/null
     docker exec -i "$name" uci batch <<'UCI'
 set network.lan.proto=static
 set network.lan.ipaddr=192.168.61.1
@@ -74,15 +97,59 @@ commit network
 commit dhcp
 UCI
     docker exec "$name" sh -c 'uci -q delete network.lan.gateway || true; uci commit network; /etc/init.d/network restart; /etc/init.d/dnsmasq restart'
+    for i in $(seq 15); do
+        if docker exec "$name" ip -4 addr | grep -q '192\.168\.61\.1/24' &&
+           docker exec "$name" nft list table inet fw4 >/dev/null 2>&1 &&
+           curl --noproxy '*' --fail --silent --max-time 3 \
+               -o /dev/null http://192.168.61.1/cgi-bin/luci/; then
+            break
+        fi
+        sleep 1
+    done
     docker exec "$name" ip -4 addr | grep -q '192\.168\.61\.1/24'
+    docker exec "$name" nft list table inet fw4 >/dev/null
+    curl --noproxy '*' --fail --silent --show-error --max-time 10 \
+        -o /dev/null http://192.168.61.1/cgi-bin/luci/
+    install -m 0600 "$work/password" "$credential"
+    created_credential=1
+    docker update --restart unless-stopped "$name" >/dev/null
+    rm -rf -- "$work"
     trap - EXIT
     echo 'Isolated router staged at http://192.168.61.1 (host access only).'
     echo 'No physical ports, WAN, modem devices or host gateway were changed.'
-    echo 'Validate LuCI, firewall and credentials from the host before promotion.'
+    echo 'Read the initial root password with sudo cat /var/lib/axion/router-password.'
+)
+provision() {
+    require_root
+    local hash image existing
+    exec 9>/run/axion-router.lock
+    flock -n 9 || fail 'Router provisioning already running.'
+    (cd "$payload" && sha256sum -c SHA256SUMS)
+    hash=$(sha256sum "$payload/router-rootfs.tar.gz" | cut -d' ' -f1)
+    if docker image inspect "$image_tag" >/dev/null 2>&1; then
+        existing=$(docker image inspect --format '{{index .Config.Labels "org.axion.rootfs.sha256"}}' "$image_tag")
+        [[ "$existing" == "$hash" ]] || fail 'Embedded image changed; inspect existing router before migration.'
+    else
+        docker import --platform linux/arm64 --change 'CMD ["/sbin/init"]' \
+            --change "LABEL org.axion.rootfs.sha256=$hash" \
+            "$payload/router-rootfs.tar.gz" "$image_tag" >/dev/null
+    fi
+    image=$(docker image inspect --format '{{.Id}}' "$image_tag")
+    if docker container inspect "$name" >/dev/null 2>&1; then
+        existing=$(docker container inspect --format '{{index .Config.Labels "org.axion.stack"}}' "$name")
+        [[ "$existing" == isolated-test ]] || fail 'Existing container is not managed by Axion.'
+        [[ $(docker container inspect --format '{{.Image}}' "$name") == "$image" ]] || fail 'Existing router uses a different image.'
+        [[ -s "$credential" ]] || fail 'Managed router credential file missing.'
+        docker start "$name" >/dev/null
+        echo 'Embedded router already exists; started without changing configuration.'
+    else
+        stage "$image"
+    fi
 }
 case "${1:-status}" in
     status) status ;;
     plan) cat /etc/axion/network-plan.conf ;;
+    provision) [[ $# == 1 ]] || fail 'Usage: r3-stack provision'; provision ;;
     stage) [[ $# == 2 ]] || fail 'Usage: r3-stack stage sha256:IMAGE_ID'; stage "$2" ;;
-    *) fail 'Usage: r3-stack {status|plan|stage sha256:IMAGE_ID}' ;;
+    *) fail 'Usage: r3-stack {status|plan|provision|stage sha256:IMAGE_ID}' ;;
 esac

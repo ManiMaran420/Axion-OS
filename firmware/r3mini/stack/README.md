@@ -20,9 +20,12 @@ Armbian owns the kernel and hardware. BananaWRT is the router. CasaOS is the NAS
                        NVMe NAS + Docker apps
 ```
 
-The test image installs pinned CasaOS releases, Docker and the stack utility.
-BananaWRT requires a trusted local ARM64 image. No router image is downloaded
-or built by this image workflow. No storage is formatted.
+The TEST build embeds CasaOS, Docker and an ARM64 BananaWRT root filesystem.
+The router uses the original upstream stable 25.12.2 release from 1 December
+2026. The build verifies the release identity and published FIT checksum.
+It extracts only the root filesystem and records the source manifest.
+Armbian provides the kernel, not the BananaWRT kernel.
+No storage is formatted. No first-boot download or manual OCI import is needed.
 
 The addresses in network-plan.conf are proposed, not applied. CasaOS runs on
 the host; its service IP needs a verified bind configuration. Do not expose
@@ -33,21 +36,33 @@ all client-to-NAS traffic must pass the WRT firewall.
 ## Isolated test
 
 Complete Armbian and CasaOS first-boot setup. Use wired or serial console.
-Load a trusted BananaWRT Linux ARM64 image using your existing OCI workflow.
-If the existing container is named bananawrt, inspect its exact image ID:
+The axion-router service imports the embedded payload and starts the isolated
+router automatically. It generates a unique root password before starting WRT.
 
 ```sh
-sudo docker inspect --format '{{.Image}}' bananawrt
+sudo systemctl status axion-router
+sudo journalctl -u axion-router -b
 sudo r3-stack status
 sudo r3-stack plan
-sudo r3-stack stage sha256:REPLACE_WITH_EXACT_IMAGE_ID
+sudo cat /var/lib/axion/router-password
 ```
 
-The utility creates an internal Docker bridge and a separate test router.
-DHCP is disabled in this isolated network. No physical ports or host default
-route change. Do not use a privileged container. The image must support
-netifd and LuCI with the supplied container capabilities. Use an SSH tunnel
-to access the test router if needed.
+Open LuCI from the Armbian host or an SSH tunnel:
+
+```sh
+ssh -N -L 8089:192.168.61.1:80 USER@BOARD_IP
+```
+
+Open http://127.0.0.1:8089 and log in as root. Change the initial password.
+The internal bridge has no physical ports, DHCP, WAN or published ports.
+The first-boot service fails closed if the router cannot start with limited
+capabilities, configure LAN, load the firewall or respond to LuCI.
+
+Router components retain their upstream licenses. The payload retains the
+upstream manifest and package records. See the [BananaWRT source](https://github.com/SuperKali/BananaWRT)
+and [ImmortalWrt source](https://github.com/immortalwrt/immortalwrt).
+Review corresponding-source obligations before stable redistribution.
+The published checksum is not an independent release signature.
 
 ## Production activation gate
 

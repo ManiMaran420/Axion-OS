@@ -5,10 +5,14 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends network-manager modemmanager \
     libmbim-utils libqmi-utils iproute2 iw usbutils nftables python3 curl \
-    ca-certificates rclone samba samba-common-bin cifs-utils udevil \
+    ca-certificates openssl rclone samba samba-common-bin cifs-utils udevil \
     ntfs-3g exfatprogs mergerfs fuse3 smartmontools nvme-cli mmc-utils unzip
 bash /tmp/overlay/axion-stack/install-casaos.sh --install /tmp/overlay/axion-stack/casaos
 install -m 0755 /tmp/overlay/axion-stack/r3-stack /usr/local/sbin/r3-stack
 install -D -m 0644 /tmp/overlay/axion-stack/network-plan.conf /etc/axion/network-plan.conf
-systemctl --root=/ enable NetworkManager.service docker.service
+install -d /usr/share/axion/router
+cp -a /tmp/overlay/axion-stack/router/. /usr/share/axion/router/
+(cd /usr/share/axion/router && sha256sum -c SHA256SUMS)
+install -D -m 0644 /tmp/overlay/axion-stack/axion-router.service /etc/systemd/system/axion-router.service
+systemctl --root=/ enable NetworkManager.service docker.service axion-router.service
 apt-get clean

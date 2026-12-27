@@ -25,6 +25,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install router extraction tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq curl u-boot-tools device-tree-compiler squashfs-tools binutils
+      - name: Test router payload preparation
+        run: bash firmware/r3mini/stack/test-prepare-router.sh
       - name: Build Noble R3 stack image
         run: |
           sudo bash firmware/r3mini/stack/build.sh
@@ -33,6 +39,8 @@ jobs:
           set -euo pipefail
           mkdir -p test-evidence
           git rev-parse HEAD > test-evidence/source-commit.txt
+          cp userpatches/overlay/axion-stack/router/{source.txt,firmware-info.json} test-evidence/
+          cp userpatches/overlay/axion-stack/router/SHA256SUMS test-evidence/router-SHA256SUMS
           printf '%s\n' 'TEST ONLY: not hardware tested or approved; no stable release.' > test-evidence/STATUS.txt
           cd output/images
           find . -maxdepth 1 -type f \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' \) -print0 | sort -z | xargs -0 -r sha256sum > ../../test-evidence/SHA256SUMS
