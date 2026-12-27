@@ -27,7 +27,7 @@ It extracts only the root filesystem and records the source manifest.
 Armbian provides the kernel, not the BananaWRT kernel.
 No storage is formatted. No first-boot download or manual OCI import is needed.
 
-The addresses in network-plan.conf are proposed, not applied. CasaOS runs on
+The addresses in network-plan.conf are applied only after explicit production activation. CasaOS runs on
 the host; its service IP needs a verified bind configuration. Do not expose
 SMB, SSH or CasaOS to a WAN interface. Same-LAN traffic is normally switched
 at layer 2, not routed through WRT. Use VLANs or separate routed zones if
@@ -64,17 +64,49 @@ and [ImmortalWrt source](https://github.com/immortalwrt/immortalwrt).
 Review corresponding-source obligations before stable redistribution.
 The published checksum is not an independent release signature.
 
-## Production activation gate
+## Production routing trial (prebuilt, opt-in)
+ 
+The TEST image contains the production controller, NetworkManager/ModemManager
+and the 15-second WAN reconciliation timer. Install does not change the live
+network. Armbian owns the physical Wi-Fi radios and RM520N USB MBIM driver;
+WRT owns the IPv4 gateway, DHCP, DNS and LAN-to-WAN firewall. Separate
+point-to-point transit links and policy routing prevent a failed WAN from using
+the other provider's host route. Wi-Fi WAN is preferred; 5G is standby. Two
+consecutive reachability checks change route selection after initial activation.
+Both providers use host egress NAT in addition to WRT NAT. IPv6, direct LuCI
+radio/modem control, inbound WAN port forwards and bonding are not included.
 
-- Identify both Ethernet ports and both Wi-Fi PHYs. Verify AP concurrency.
-- Confirm the LAN subnet is unused. Preserve serial recovery and management.
-- Configure WRT LAN gateway, DHCP, DNS, firewall and WAN failover.
-- Move the selected WAN interfaces into WRT only after verifying driver support.
-- Give the modem one control owner. Do not run competing MBIM or AT clients.
-- Attach both LAN Ethernet ports and AP to the LAN bridge after console testing.
-- Bind and firewall CasaOS on the LAN address. Route host traffic through WRT.
-- Test reboot, WAN loss, modem cold start, VLAN policy and rollback.
+On a **local serial console** (not SSH), verify interface names, distinct Wi-Fi
+PHYs, AP support and existing client profile credentials. An existing br-lan,
+active bridge members, or conflicting subnets cause preflight to stop; migrate
+those configurations separately with backups. Back up the current system.
 
-Production interface handoff, persistent router autostart, Wi-Fi AP, cellular
-routing, and DHCP/NAT tests require hardware validation. No automated cutover
-is shipped yet. Keep MAIN unchanged until these checks pass.
+```sh
+sudo r3-stack status
+sudo r3-production activate --wifi-profile R3-WiFi-5G --cell-profile r3mini-cellular --apn ebouygtel.com
+sudo r3-production status
+sudo cat /var/lib/axion/production/ap-password
+```
+
+Connect a test device to Ethernet and then to the Axion-R3 AP. Check DHCP,
+DNS, LuCI at 192.168.60.1, host at .2, CasaOS at .3, WAN tests with each
+provider disconnected and access after reconnect. Once verified, confirm
+from the serial console before the ten-minute timer (started before cutover)
+expires:
+
+```sh
+sudo r3-production confirm
+# Or restore previous active NetworkManager profiles and WRT configuration:
+sudo r3-production rollback
+```
+
+An unconfirmed trial also rolls back after reboot. Snapshots remain under
+/var/lib/axion/production; after checking rollback manually, rename this
+directory to a new backup name before attempting another trial. The generated
+AP key is unique per activation. The cell profile is cloned if present;
+otherwise a new GSM connection is created with the configured APN.
+CasaOS .3 is a host IP alias, not a separately isolated container; service
+binds and Docker-published app ports need on-board verification. Same-LAN
+traffic is switched, not routed through WRT. No untested VLAN or firmware
+updates are applied. Keep MAIN unchanged until actual Ethernet, Wi-Fi, MBIM,
+failover, recovery and reboot tests pass.

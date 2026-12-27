@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Opt-in Axion LAN and dual-WAN handoff. Preserve serial recovery."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import time
+import uuid
+
+STATE = Path("/var/lib/axion/production")
+ROUTER = "axion-wrt-test"
+BRIDGE = "br-lan"
+BR_PROFILE = "axion-prod-lan"
+AP_PROFILE = "axion-prod-ap"
+WIFI_PROFILE = "axion-prod-wifi"
+CELL_PROFILE = "axion-prod-cell"
+AP_FILE = Path("/etc/NetworkManager/system-connections/axion-prod-ap.nmconnection")
+TABLE = "axion_prod"
+CHAIN = "AXION_PROD_FWD"
+LINKS = (
+    ("axlan-host", "axlan0", None, None, None, None),
+    ("axwifi-host", "axwifi0", "172.31.60.1", "172.31.60.2", 161, 10),
+    ("axcell-host", "axcell0", "172.31.60.5", "172.31.60.6", 162, 20),
+)
+CONFIGS = ("network", "dhcp", "firewall")
+
+
+def run(*args, check=True, input=None, timeout=30):
+    return subprocess.run(args, text=True, input=input, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=check, timeout=timeout)
+
+
+def out(*args, check=True):
+    return run(*args, check=check).stdout.strip()
+
+
+def ok(*args):
+    return run(*args, check=False).returncode == 0
+
+
+def nm(*args, check=True):
+    return run("nmcli", "--wait", "20", *args, check=check, timeout=25)
+
+
+def ns(pid, *args, check=True):
+    return run("nsenter", "-t", str(pid), "-n", *args, check=check)
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def state_save(s):
+    tmp = STATE / "state.tmp"
+    tmp.write_text(json.dumps(s, indent=2) + "\n")
+    tmp.chmod(0o600)
+    tmp.replace(STATE / "state.json")
+
+
+def state_read():
+    return json.loads((STATE / "state.json").read_text())
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def console():
+    try:
+        tty = os.ttyname(0)
+    except OSError:
+        tty = ""
+    if not re.fullmatch(r"/dev/tty(?:[0-9]+|S[0-9]+|AMA[0-9]+|USB[0-9]+|ACM[0-9]+)", tty):
+        fail("Activate and confirm from a local serial or physical console, not SSH.")
+
+
+def router_pid():
+    label = out("docker", "inspect", "--format",
+                '{{index .Config.Labels "org.axion.stack"}}', ROUTER)
+    if label != "isolated-test":
+        fail("Router is not an Axion-managed container.")
+    pid = int(out("docker", "inspect", "--format", "{{.State.Pid}}", ROUTER))
+    if pid <= 0:
+        fail("Start axion-router.service first.")
+    return pid
+
+
+def iface_name(name):
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", name):
+        fail("Invalid interface name.")
+    return name
+
+
+def profile_uuid(name):
+    value = out("nmcli", "-g", "connection.uuid", "connection", "show", name,
+                check=False)
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", value):
+        fail(f"Connection profile not found or ambiguous: {name}")
+    return value
+
+
+def active_uuids():
+    return [x for x in out("nmcli", "-g", "UUID", "connection", "show",
+                           "--active").splitlines() if re.fullmatch(r"[0-9a-fA-F-]{36}", x)]
+
+
+def phy(name):
+    p = Path("/sys/class/net") / name / "phy80211"
+    if not p.exists():
+        fail(f"{name} has no wireless PHY.")
+    return p.resolve()
+
+
+def preflight(a):
+    if STATE.exists():
+        fail("A production transaction exists. Inspect status or roll it back.")
+    router_pid()
+    for name in (*a.lan_ports, a.ap_if, a.wifi_if):
+        iface_name(name)
+        if not (Path("/sys/class/net") / name).exists():
+            fail(f"Interface absent: {name}")
+    if len(set((*a.lan_ports, a.ap_if, a.wifi_if))) != 4:
+        fail("Two distinct LAN ports and two distinct Wi-Fi interfaces are required.")
+    if phy(a.ap_if) == phy(a.wifi_if):
+        fail("AP and client must use distinct PHYs.")
+    if not re.fullmatch(r"[A-Za-z0-9 _.-]{1,32}", a.ssid):
+        fail("AP SSID must contain 1–32 simple characters.")
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,100}", a.apn):
+        fail("Invalid APN.")
+    if Path("/sys/class/net", BRIDGE).exists():
+        fail("br-lan already exists. Back up and migrate the old bridge at the console first.")
+    if any(nm("-g", "connection.master", "connection", "show", "uuid", x,
+              check=False).stdout.strip() for x in active_uuids()):
+        fail("Active bridge/bond member detected. Migrate the existing network manually.")
+    for host, peer, *_ in LINKS:
+        if Path("/sys/class/net", host).exists() or Path("/sys/class/net", peer).exists():
+            fail("Axion veth name already in use.")
+    for name in (BR_PROFILE, AP_PROFILE, WIFI_PROFILE, CELL_PROFILE,
+                 *(BR_PROFILE + "-" + p for p in a.lan_ports)):
+        if ok("nmcli", "connection", "show", name):
+            fail(f"Network profile already exists: {name}")
+    if AP_FILE.exists() or AP_FILE.is_symlink():
+        fail("Existing AP keyfile found.")
+    if ok("nft", "list", "table", "inet", TABLE) or ok("nft", "list", "table", "ip", TABLE):
+        fail("Axion firewall table already exists.")
+    if ok("iptables", "-w", "-S", CHAIN) or not ok("iptables", "-w", "-S", "DOCKER-USER"):
+        fail("Expected Docker iptables forwarding chain is missing or Axion chain exists.")
+    import ipaddress
+    targets = [ipaddress.ip_network("192.168.60.0/24"),
+               ipaddress.ip_network("172.31.60.0/29")]
+    for item in json.loads(out("ip", "-j", "-4", "route", "show", "table", "all")):
+        dst = item.get("dst", "default")
+        if dst == "default":
+            continue
+        try:
+            network = ipaddress.ip_network(dst, strict=False)
+        except ValueError:
+            continue
+        if any(network.overlaps(x) for x in targets):
+            fail(f"Production subnet overlaps {dst}.")
+    for t in (161, 162):
+        if out("ip", "-4", "route", "show", "table", str(t), check=False):
+            fail(f"Routing table {t} already in use.")
+    rules = out("ip", "-4", "rule", "show")
+    if any(re.search(rf"^{p}:", rules, re.M) for p in (16100,16101,16200,16201)):
+        fail("Production rule priority already in use.")
+    wifi = profile_uuid(a.wifi_profile)
+    if out("nmcli", "-g", "connection.type", "connection", "show", "uuid", wifi) != "802-11-wireless":
+        fail("Wi-Fi profile must be an existing Wi-Fi client profile.")
+    cell = None
+    if a.cell_profile and ok("nmcli", "connection", "show", a.cell_profile):
+        cell = profile_uuid(a.cell_profile)
+        if out("nmcli", "-g", "connection.type", "connection", "show", "uuid", cell) != "gsm":
+            fail("Cellular profile must be GSM/MBIM.")
+    return wifi, cell
+
+
+def add_profiles(s):
+    a = s["config"]
+    nm("connection", "clone", "uuid", s["wifi_uuid"], WIFI_PROFILE)
+    nm("connection", "modify", WIFI_PROFILE, "connection.interface-name", a["wifi_if"],
+       "connection.autoconnect-priority", "1000", "ipv4.route-table", "161",
+       "ipv4.never-default", "no", "ipv4.route-metric", "100",
+       "ipv4.ignore-auto-dns", "yes", "ipv6.method", "disabled")
+    if s["cell_uuid"]:
+        nm("connection", "clone", "uuid", s["cell_uuid"], CELL_PROFILE)
+    else:
+        nm("connection", "add", "type", "gsm", "ifname", "*", "con-name",
+           CELL_PROFILE, "apn", a["apn"], "gsm.home-only", "yes")
+    nm("connection", "modify", CELL_PROFILE, "connection.autoconnect-priority", "1000",
+       "ipv4.route-table", "162", "ipv4.never-default", "no",
+       "ipv4.route-metric", "100", "ipv4.ignore-auto-dns", "yes", "ipv6.method", "disabled")
+    nm("connection", "add", "type", "bridge", "ifname", BRIDGE, "con-name",
+       BR_PROFILE, "bridge.stp", "yes", "ipv4.method", "manual",
+       "ipv4.addresses", "192.168.60.2/24,192.168.60.3/24",
+       "ipv4.never-default", "yes", "ipv6.method", "disabled")
+    bridge_uuid = profile_uuid(BR_PROFILE)
+    for port in a["lan_ports"]:
+        nm("connection", "add", "type", "ethernet", "ifname", port, "con-name",
+           BR_PROFILE + "-" + port, "master", bridge_uuid, "slave-type", "bridge",
+           "connection.autoconnect-priority", "1000")
+    password = secrets.token_hex(16)
+    (STATE / "ap-password").write_text(password + "\n")
+    (STATE / "ap-password").chmod(0o600)
+    keyfile = f"""[connection]
+id={AP_PROFILE}
+uuid={uuid.uuid4()}
+type=wifi
+interface-name={a["ap_if"]}
+master={bridge_uuid}
+slave-type=bridge
+autoconnect=true
+autoconnect-priority=1000
+
+[wifi]
+mode=ap
+ssid={a["ssid"]}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk={password}
+"""
+    fd = os.open(AP_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(keyfile)
+    nm("connection", "load", str(AP_FILE))
+    nm("connection", "up", BR_PROFILE)
+    for port in a["lan_ports"]:
+        nm("connection", "up", BR_PROFILE + "-" + port, check=False)
+    nm("connection", "up", AP_PROFILE)
+    # Either uplink can be absent or fail to register.
+    for old in (s["wifi_uuid"], s["cell_uuid"]):
+        if old:
+            nm("connection", "down", "uuid", old, check=False)
+    nm("connection", "up", WIFI_PROFILE, check=False)
+    nm("connection", "up", CELL_PROFILE, check=False)
+
+
+def attach(pid):
+    changed = False
+    for host, peer, hostip, _, _, _ in LINKS:
+        exists = Path("/sys/class/net", host).exists()
+        peer_exists = ns(pid, "ip", "link", "show", "dev", peer, check=False).returncode == 0
+        if not exists or not peer_exists:
+            if exists:
+                run("ip", "link", "del", host)
+            run("ip", "link", "add", host, "type", "veth", "peer", "name", peer)
+            run("ip", "link", "set", peer, "netns", str(pid))
+            changed = True
+        if hostip:
+            run("ip", "-4", "addr", "replace", hostip + "/30", "dev", host)
+        else:
+            run("ip", "link", "set", host, "master", BRIDGE)
+        run("ip", "link", "set", host, "up")
+        ns(pid, "ip", "link", "set", peer, "up")
+    return changed
+
+
+def router_configs():
+    network = """config interface 'loopback'
+    option device 'lo'
+    option proto 'static'
+    option ipaddr '127.0.0.1'
+    option netmask '255.0.0.0'
+config interface 'mgmt'
+    option device 'eth0'
+    option proto 'static'
+    option ipaddr '192.168.61.1'
+    option netmask '255.255.255.0'
+config interface 'lan'
+    option device 'axlan0'
+    option proto 'static'
+    option ipaddr '192.168.60.1'
+    option netmask '255.255.255.0'
+config interface 'wifiwan'
+    option device 'axwifi0'
+    option proto 'static'
+    option ipaddr '172.31.60.2'
+    option netmask '255.255.255.252'
+config interface 'cellwan'
+    option device 'axcell0'
+    option proto 'static'
+    option ipaddr '172.31.60.6'
+    option netmask '255.255.255.252'
+"""
+    dhcp = """config dnsmasq
+    option domainneeded '1'
+    option localservice '1'
+    option noresolv '1'
+    list server '9.9.9.9'
+    list server '1.1.1.1'
+config dhcp 'lan'
+    option interface 'lan'
+    option start '100'
+    option limit '100'
+    option leasetime '12h'
+config dhcp 'mgmt'
+    option interface 'mgmt'
+    option ignore '1'
+"""
+    firewall = """config defaults
+    option input 'REJECT'
+    option output 'ACCEPT'
+    option forward 'REJECT'
+config zone
+    option name 'mgmt'
+    list network 'mgmt'
+    option input 'ACCEPT'
+    option output 'ACCEPT'
+    option forward 'REJECT'
+config zone
+    option name 'lan'
+    list network 'lan'
+    option input 'ACCEPT'
+    option output 'ACCEPT'
+    option forward 'REJECT'
+config zone
+    option name 'wan'
+    list network 'wifiwan'
+    list network 'cellwan'
+    option input 'REJECT'
+    option output 'ACCEPT'
+    option forward 'REJECT'
+    option masq '1'
+    option mtu_fix '1'
+config forwarding
+    option src 'lan'
+    option dest 'wan'
+"""
+    return dict(network=network, dhcp=dhcp, firewall=firewall)
+
+
+def reload_router():
+    run("docker", "exec", ROUTER, "/etc/init.d/network", "reload")
+    run("docker", "exec", ROUTER, "/etc/init.d/firewall", "restart")
+    run("docker", "exec", ROUTER, "/etc/init.d/dnsmasq", "restart")
+
+
+def apply_router():
+    for name, data in router_configs().items():
+        p = STATE / ("production-" + name)
+        p.write_text(data)
+        p.chmod(0o600)
+        run("docker", "cp", str(p), f"{ROUTER}:/etc/config/{name}")
+    reload_router()
+
+
+def rule(args, pid=None):
+    """Idempotent rule installation; never adopt a conflicting priority."""
+    def ip(*a):
+        return ns(pid, "ip", "-4", *a) if pid else run("ip", "-4", *a)
+    pref = args[1]
+    matches = [line for line in ip("rule", "show").stdout.splitlines()
+               if line.startswith(pref + ":")]
+    expected = " ".join(args[2:]).replace("/32", "").replace("type unreachable", "unreachable")
+    if matches:
+        # iproute2 adds the implicit 'from all' before iif rules.
+        actual = " ".join(matches[0].split()[1:]).removeprefix("from all ")
+        if len(matches) != 1 or actual != expected:
+            fail(f"Conflicting policy rule at priority {pref}: {matches}")
+    else:
+        ip("rule", "add", *args)
+
+
+def host_rules(s):
+    for host, _, _, peerip, table, _ in LINKS[1:]:
+        rule(["pref", str(table * 100), "iif", host, "lookup", str(table)])
+        rule(["pref", str(table * 100 + 1), "iif", host, "type", "unreachable"])
+    run("sysctl", "-w", "net.ipv4.ip_forward=1")
+    uplinks = {s["config"]["wifi_if"]}
+    for table in (161, 162):
+        for route in json.loads(out("ip", "-j", "-4", "route", "show",
+                                    "table", str(table), check=False) or "[]"):
+            if route.get("dev"):
+                uplinks.add(iface_name(route["dev"]))
+    for dev in uplinks:
+        p = Path("/proc/sys/net/ipv4/conf") / dev / "rp_filter"
+        if p.exists():
+            if dev not in s["rp_filter"]:
+                s["rp_filter"][dev] = p.read_text().strip()
+                state_save(s)
+            p.write_text("2\n")
+    if not ok("iptables", "-w", "-S", CHAIN):
+        run("iptables", "-w", "-N", CHAIN)
+    # Chain is dedicated to Axion. Preserve unrelated Docker and host rules.
+    if not ok("iptables", "-w", "-C", "DOCKER-USER", "-j", CHAIN):
+        run("iptables", "-w", "-F", CHAIN)
+        for host, _, _, peerip, _, _ in LINKS[1:]:
+            run("iptables", "-w", "-A", CHAIN, "-i", host, "-s", peerip + "/32",
+                "-m", "conntrack", "--ctstate", "NEW,ESTABLISHED,RELATED", "-j", "ACCEPT")
+            run("iptables", "-w", "-A", CHAIN, "-o", host, "-d", peerip + "/32",
+                "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+            run("iptables", "-w", "-A", CHAIN, "-i", host, "-j", "DROP")
+            run("iptables", "-w", "-A", CHAIN, "-o", host, "-j", "DROP")
+        run("iptables", "-w", "-I", "DOCKER-USER", "1", "-j", CHAIN)
+    # Atomic replacement of only our tables. No global firewall flush.
+    quoted = ", ".join(json.dumps(x) for x in sorted(uplinks))
+    rules = ""
+    if ok("nft", "list", "table", "inet", TABLE):
+        rules += f"delete table inet {TABLE}\n"
+    if ok("nft", "list", "table", "ip", TABLE):
+        rules += f"delete table ip {TABLE}\n"
+    rules += f"""table inet {TABLE} {{
+ chain input {{
+  type filter hook input priority -10; policy accept;
+  iifname {{ {quoted}, "axwifi-host", "axcell-host" }} ct state established,related accept
+  iifname {{ {quoted} }} udp sport 67 udp dport 68 accept
+  iifname {{ {quoted}, "axwifi-host", "axcell-host" }} drop
+  iifname "br-lan" ip daddr != 192.168.60.3 tcp dport {{ 80, 139, 445 }} drop
+  iifname "br-lan" ip daddr 192.168.60.3 tcp dport 22 drop
+ }}
+ chain forward {{
+  type filter hook forward priority -10; policy accept;
+  iifname {{ {quoted} }} ct state established,related accept
+  iifname {{ {quoted} }} drop
+  oifname {{ {quoted} }} iifname != {{ "axwifi-host", "axcell-host" }} drop
+ }}
+}}
+table ip {TABLE} {{
+ chain postrouting {{
+  type nat hook postrouting priority 105; policy accept;
+  iifname "axwifi-host" ip saddr 172.31.60.2 masquerade
+  iifname "axcell-host" ip saddr 172.31.60.6 masquerade
+ }}
+}}
+"""
+    run("nft", "-f", "-", input=rules)
+
+
+def wan_health(s, pid, initial=False):
+    ns(pid, "sysctl", "-w", "net.ipv4.ip_forward=1")
+    for attempt in range(10):
+        if all(ip + "/" in ns(pid, "ip", "-4", "addr", "show", "dev", peer,
+                              check=False).stdout
+               for peer, ip in (("axlan0", "192.168.60.1"), ("axwifi0", "172.31.60.2"),
+                                ("axcell0", "172.31.60.6"))):
+            break
+        time.sleep(1)
+    else:
+        fail("WRT LAN/transit configuration did not come up.")
+    for host, peer, gateway, source, table, metric in LINKS[1:]:
+        ns(pid, "ip", "-4", "route", "replace", str(ip_network(source)), "dev", peer,
+           "src", source, "table", str(table))
+        ns(pid, "ip", "-4", "route", "replace", "default", "via", gateway,
+           "dev", peer, "table", str(table))
+        rule(["pref", str(table * 100), "from", source + "/32",
+              "lookup", str(table)], pid)
+        routes = out("ip", "-4", "route", "show", "table", str(table), "default", check=False)
+        healthy = bool(routes) and any(
+            ns(pid, "ping", "-n", "-c", "1", "-W", "2", "-I", source, probe,
+               check=False).returncode == 0 for probe in ("9.9.9.9", "1.1.1.1")
+        )
+        h = s["health"].setdefault(peer, {"good": 0, "bad": 0, "up": False})
+        h["good"] = h["good"] + 1 if healthy else 0
+        h["bad"] = h["bad"] + 1 if not healthy else 0
+        if initial or h["good"] >= 2 or h["bad"] >= 2:
+            h["up"] = healthy
+        if h["up"]:
+            ns(pid, "ip", "-4", "route", "replace", "default", "via", gateway,
+               "dev", peer, "metric", str(metric))
+        else:
+            ns(pid, "ip", "-4", "route", "del", "default", "via", gateway,
+               "dev", peer, "metric", str(metric), check=False)
+    state_save(s)
+    return any(h["up"] for h in s["health"].values())
+
+
+def ip_network(source):
+    import ipaddress
+    return ipaddress.ip_network(source + "/30", strict=False)
+
+
+def refresh(s, initial=False):
+    pid = router_pid()
+    if not Path("/sys/class/net", BRIDGE).exists():
+        nm("connection", "up", BR_PROFILE)
+    changed = attach(pid)
+    if changed:
+        reload_router()
+    host_rules(s)
+    return wan_health(s, pid, initial or changed)
+
+
+def rollback(s):
+    # Restore the isolated WRT configuration first, then original host profiles.
+    for name in CONFIGS:
+        p = STATE / ("original-" + name)
+        if p.exists():
+            run("docker", "cp", str(p), f"{ROUTER}:/etc/config/{name}", check=False)
+    try:
+        reload_router()
+    except (subprocess.SubprocessError, RuntimeError):
+        pass
+    for host, _, _, _, table, _ in LINKS:
+        if table:
+            run("ip", "-4", "rule", "del", "pref", str(table * 100), "iif", host,
+                "lookup", str(table), check=False)
+            run("ip", "-4", "rule", "del", "pref", str(table * 100 + 1), "iif",
+                host, "type", "unreachable", check=False)
+        run("ip", "link", "del", host, check=False)
+    try:
+        pid = router_pid()
+        for _, peer, gateway, source, table, metric in LINKS[1:]:
+            ns(pid, "ip", "-4", "route", "del", "default", "via", gateway, "dev", peer,
+               "metric", str(metric), check=False)
+            ns(pid, "ip", "-4", "rule", "del", "pref", str(table * 100), "from",
+               source + "/32", "lookup", str(table), check=False)
+            ns(pid, "ip", "-4", "route", "flush", "table", str(table), check=False)
+    except (subprocess.SubprocessError, RuntimeError):
+        pass
+    run("iptables", "-w", "-D", "DOCKER-USER", "-j", CHAIN, check=False)
+    run("iptables", "-w", "-F", CHAIN, check=False)
+    run("iptables", "-w", "-X", CHAIN, check=False)
+    for family in ("inet", "ip"):
+        run("nft", "delete", "table", family, TABLE, check=False)
+    for name in (AP_PROFILE, *(BR_PROFILE + "-" + p for p in s["config"]["lan_ports"]),
+                 BR_PROFILE, WIFI_PROFILE, CELL_PROFILE):
+        nm("connection", "delete", name, check=False)
+    AP_FILE.unlink(missing_ok=True)
+    for old in s["active"]:
+        nm("connection", "up", "uuid", old, check=False)
+    for dev, value in s["rp_filter"].items():
+        p = Path("/proc/sys/net/ipv4/conf") / dev / "rp_filter"
+        if p.exists():
+            p.write_text(value + "\n")
+    run("sysctl", "-w", "net.ipv4.ip_forward=" + s["forward"], check=False)
+    run("systemctl", "stop", "axion-network-rollback.timer", check=False)
+    # Keep snapshots for inspection. Mark inactive only after cleanup.
+    s["phase"] = "rolled-back"
+    state_save(s)
+    print("Rollback attempted. Check original NetworkManager connections at the console.")
+
+
+def activate(a):
+    console()
+    wifi, cell = preflight(a)
+    STATE.mkdir(mode=0o700, parents=True)
+    s = dict(phase="pending", boot=boot_id(), config={
+        "lan_ports": a.lan_ports, "wifi_if": a.wifi_if, "ap_if": a.ap_if,
+        "ssid": a.ssid, "apn": a.apn}, wifi_uuid=wifi, cell_uuid=cell,
+        active=active_uuids(), forward=out("sysctl", "-n", "net.ipv4.ip_forward"),
+        rp_filter={}, health={})
+    state_save(s)
+    for name in CONFIGS:
+        run("docker", "cp", f"{ROUTER}:/etc/config/{name}", str(STATE / ("original-" + name)))
+    run("systemd-run", "--unit=axion-network-rollback", "--on-active=600s",
+        "/usr/local/sbin/r3-production", "rollback", "--automatic")
+    try:
+        add_profiles(s)
+        pid = router_pid()
+        attach(pid)
+        apply_router()
+        host_rules(s)
+        if not wan_health(s, pid, initial=True):
+            fail("Neither WAN passed the reachability test.")
+        # Switch host default only after WRT has a working route.
+        nm("connection", "modify", BR_PROFILE, "ipv4.never-default", "no",
+           "ipv4.gateway", "192.168.60.1", "ipv4.dns", "192.168.60.1",
+           "ipv4.route-metric", "10")
+        nm("device", "reapply", BRIDGE)
+        route = out("ip", "-4", "route", "get", "9.9.9.9")
+        if "via 192.168.60.1 dev br-lan" not in route:
+            fail("Host still has an alternate default route; refusing cutover.")
+        print("Production trial active. Confirm before the ten-minute rollback timer expires.")
+        print("WRT: 192.168.60.1; Armbian: 192.168.60.2; CasaOS: 192.168.60.3")
+        print("AP credential: sudo cat /var/lib/axion/production/ap-password")
+    except Exception:
+        rollback(s)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="cmd", required=True)
+    a = subs.add_parser("activate")
+    a.add_argument("--wifi-profile", default="R3-WiFi-5G")
+    a.add_argument("--cell-profile", default="r3mini-cellular")
+    a.add_argument("--wifi-if", default="wlan1")
+    a.add_argument("--ap-if", default="wlan0")
+    a.add_argument("--lan-ports", nargs=2, default=["eth0", "eth1"])
+    a.add_argument("--ssid", default="Axion-R3")
+    a.add_argument("--apn", default="ebouygtel.com")
+    subs.add_parser("confirm")
+    r = subs.add_parser("rollback")
+    r.add_argument("--automatic", action="store_true")
+    subs.add_parser("refresh")
+    subs.add_parser("status")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        fail("Run as root.")
+    with open("/run/axion-production.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.cmd == "activate":
+            activate(args)
+            return
+        if not (STATE / "state.json").exists():
+            print("Production networking not activated.")
+            return
+        s = state_read()
+        if args.cmd == "status":
+            print(json.dumps({k: s[k] for k in ("phase", "config", "health")}, indent=2))
+        elif args.cmd == "rollback":
+            if s["phase"] in ("pending", "confirmed") and (not args.automatic or s["phase"] == "pending"):
+                rollback(s)
+        elif args.cmd == "confirm":
+            console()
+            if s["phase"] != "pending":
+                fail("No pending network trial.")
+            if not refresh(s):
+                fail("No healthy WAN. Roll back or wait for recovery.")
+            s["phase"] = "confirmed"
+            state_save(s)
+            run("systemctl", "stop", "axion-network-rollback.timer", check=False)
+            print("Production networking confirmed.")
+        elif args.cmd == "refresh":
+            if s["phase"] == "pending" and s["boot"] != boot_id():
+                rollback(s)
+            elif s["phase"] in ("pending", "confirmed"):
+                refresh(s)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"Axion production: {exc}", file=sys.stderr)
+        sys.exit(1)

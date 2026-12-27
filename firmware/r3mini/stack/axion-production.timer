@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile Axion production networking
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=15s
+Unit=axion-production.service
+
+[Install]
+WantedBy=timers.target
