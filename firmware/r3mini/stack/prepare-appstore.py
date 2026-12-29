@@ -31,6 +31,11 @@ if provenance['commit']!=meta['commit'] or str(provenance['run'])!=str(meta['run
 security=json.loads((dest/'security-summary.json').read_text())
 assert security['status']=='passed' and not any(security.get('counts',{}).get(k,0) for k in ('HIGH','CRITICAL'))
 assert not security.get('high_or_critical',[])
+control=json.loads((dest/'control-test.json').read_text())
+assert control['package']=='axion-luci-app-irqbalance' and all(control.get(k) is True for k in ('real_native_service','native_process_args','enable_disable','rollback','restore_native_defaults','invalid_input_refused'))
+assert control.get('physical_hardware') is False
+signing=json.loads((dest/'signing-test.json').read_text())
+assert signing=={'disposable_key':'verified','wrong_fingerprint':'rejected','tampered_release':'rejected','production_key':'not accessed'}
 preflight=json.loads((dest/'ci-preflight.json').read_text())
 assert preflight['schema']>=2 and preflight['observer_tests']['exercised']==meta['observers'] and preflight['observer_tests']['pending']==0
 contracts=json.loads((dest/'contracts.json').read_text())

@@ -8,7 +8,7 @@ Nexus Hub is the NAS and app platform. No BananaWRT rootfs or router container i
 | OS | Noble ARM64, existing board and kernel configuration |
 | Network | NetworkManager, ModemManager, hostapd, dnsmasq-base, nftables, VPN tools |
 | Administration | Axion-LuCI native Debian package (test3 verified CI; test2 read-only fallback) |
-| App Store | Pinned TEST-13-1: 208 catalogue entries, 119 native observers, 2 partial ports; 124 packages including ACTF |
+| App Store | Pinned TEST-15-1: 208 catalogue entries, 119 native observers, 2 partial ports (IRQbalance now includes native TEST controls); 124 packages including ACTF |
 | Thermal | Existing R3 Mini fan agent and local web frontend |
 | NAS | CasaOS components, Docker, pinned Nexus Hub catalog |
 | Storage | SMB/NFS tools, SMART, NVMe and MMC diagnostics |
@@ -29,7 +29,7 @@ sudo apt-get install apt-utils dpkg-dev gnupg
 sudo bash firmware/r3mini/stack/build.sh /path/to/axion-luci_0.1.0.test3_arm64.deb /path/to/axion-prebuilt-arm64.tar.gz
 ```
 
-[App Store TEST-13-1 bundle](https://github.com/ManiMaran420/Axion-LuCI-AppStore/releases/tag/test-13-1) is verified against appstore-lock.json, including every package's SHA-256, ARM64 observer evidence and the no-HIGH/CRITICAL runtime CVE gate. The target image still needs its own security and physical hardware acceptance checks. The image embeds an independently signed **offline** APT snapshot; its disposable private key never enters the image. Public remote APT updates require separately configured signing. No unported application or experimental active daemon is installed.
+[App Store TEST-15-1 bundle](https://github.com/ManiMaran420/Axion-LuCI-AppStore/releases/tag/test-15-1) is verified against appstore-lock.json, including every package's SHA-256, ARM64 observer evidence, real IRQbalance service control/rollback/default restoration and disposable signing tests, and the no-HIGH/CRITICAL runtime CVE gate. The target image still needs its own security and physical hardware acceptance checks. The image embeds an independently signed **offline** APT snapshot; its disposable private key never enters the image. Public remote APT updates require separately configured signing. No unported application is installed. The native IRQbalance prerequisite is preinstalled with its service disabled until the administrator opts in.
 
 The verified test3 package and source commit are pinned in `prepare-luci.sh`. The earlier test2 package remains a read-only fallback. Unknown versions and mismatched checksums are rejected. The full image and board hardware still need acceptance testing.
 
@@ -57,7 +57,7 @@ sudo axion-setup luci
 
 The hardware/compatibility preflight runs automatically at boot and daily. Manual refresh with `sudo axion-test-data` writes `/var/lib/axion-actf/latest.json` (root-only). Share the report manually; no automatic upload. The 208 contracts flag missing adapters and drivers, not verified operations. Never install an OpenWrt kernel module.
 
-The App Store is preinstalled: run `sudo axion-appstore` and forward SSH port 18861 to localhost. Enter its short-lived session key in the browser. App packages are installed from the local APT snapshot. The observer packages only report status, not control underlying services.
+The App Store is preinstalled: run `sudo axion-appstore` and forward SSH port 18861 to localhost. Enter its short-lived session key in the browser. App packages are installed from the local APT snapshot. The observer packages only report status, not control underlying services. The installed IRQbalance partial port has a native configuration and rollback panel. It is not hardware-certified.
 
 LuCI prompts for unique credentials. Test3 writes require local console opt-in: `sudo axion-native-enable enable --console-ready`. It listens on local HTTPS port 18443.
 For Nexus Hub, use a trusted isolated LAN, disconnect WAN and verify firewall isolation first:

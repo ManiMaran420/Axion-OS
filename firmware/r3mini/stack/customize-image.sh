@@ -10,7 +10,7 @@ apt-get install -y --no-install-recommends network-manager modemmanager \
     usbutils nftables iptables wireguard-tools openvpn iputils-ping \
     iputils-tracepath util-linux python3 curl ca-certificates openssl rclone \
     samba samba-common-bin cifs-utils nfs-kernel-server nfs-common udevil ntfs-3g exfatprogs mergerfs \
-    fuse3 smartmontools nvme-cli mmc-utils unzip gpgv kmod
+    fuse3 smartmontools nvme-cli mmc-utils unzip gpgv kmod irqbalance
 (cd "$root/luci" && sha256sum --strict -c SHA256SUMS)
 apt-get install -y "$root/luci/axion-luci.deb"
 expected=$(cat "$root/luci/version.txt")
@@ -28,7 +28,7 @@ install -m 0644 "$root/luci/source.txt" /usr/share/doc/axion-stack/luci-source.t
 install -m 0644 "$root/luci/SHA256SUMS" /usr/share/doc/axion-stack/luci-SHA256SUMS
 # No network cutover, DHCP server, WAN services, or new routes at image build.
 systemctl --root=/ enable NetworkManager.service ModemManager.service
-for unit in hostapd.service nftables.service smbd.service nmbd.service nfs-server.service \
+for unit in irqbalance.service hostapd.service nftables.service smbd.service nmbd.service nfs-server.service \
     docker.service docker.socket casaos-gateway.service casaos-message-bus.service \
     casaos-user-service.service casaos-local-storage.service casaos-app-management.service \
     casaos.service rclone.service axion-luci.service r3-control@fan.service r3-fan-web.service; do
@@ -37,6 +37,9 @@ for unit in hostapd.service nftables.service smbd.service nmbd.service nfs-serve
         systemctl --root=/ disable "$unit"
     fi
 done
+# Native IRQbalance is installed but not enabled until the local administrator opts in.
+[[ $(dpkg-query -W -f='${Status}' irqbalance) == 'install ok installed' ]]
+[[ $(systemctl --root=/ is-enabled irqbalance.service || true) == disabled ]]
 # Credentials and keys are generated on the target, not in the image.
 test ! -e /etc/axion-luci/native-write-enabled
 test ! -e /etc/axion-luci/config/rpcd

@@ -19,6 +19,10 @@ trap 'rm -rf "$work"' EXIT
 python3 -m py_compile prepare-appstore.py
 grep -q 'prepare-appstore.py' build.sh
 grep -q 'install-appstore.sh' customize-image.sh
+grep -q 'kmod irqbalance' customize-image.sh
+grep -q 'for unit in irqbalance.service' customize-image.sh
+grep -q 'control-test.json' prepare-appstore.py
+grep -q 'signing-test.json' prepare-appstore.py
 printf 'not a bundle\n' > "$work/bad.tar.gz"
 if python3 prepare-appstore.py "$work/bad.tar.gz" "$work/staged-appstore" appstore-lock.json; then
     echo 'Unverified App Store bundle accepted' >&2; exit 1
