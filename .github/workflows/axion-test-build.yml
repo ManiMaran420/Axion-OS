@@ -38,6 +38,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Reclaim disposable runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Before cleanup"
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          df -i "$GITHUB_WORKSPACE"
+          # Hosted Linux image contains SDKs unrelated to this ARM64 firmware build.
+          # Fixed system paths only; never remove checkout, build inputs or artifacts.
+          for path in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell /usr/share/swift /opt/hostedtoolcache/CodeQL; do
+            if [[ -d "$path" ]]; then
+              echo "Removing unused preinstalled SDK: $path"
+              sudo rm -rf -- "$path"
+            fi
+          done
+          sudo apt-get clean
+          if command -v docker >/dev/null && sudo docker info >/dev/null 2>&1; then
+            sudo docker image prune --all --force
+          fi
+          echo "After cleanup"
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          df -i "$GITHUB_WORKSPACE"
+          available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'END {print $4}')"
+          if (( available_kib < 35 * 1024 * 1024 )); then
+            echo "::error::Firmware build needs at least 35 GiB free before starting; use a larger Linux runner."
+            exit 1
+          fi
       - name: Fetch pinned native LuCI and corresponding source
         env:
           GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
