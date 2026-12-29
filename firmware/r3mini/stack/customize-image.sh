@@ -13,7 +13,9 @@ apt-get install -y --no-install-recommends network-manager modemmanager \
     fuse3 smartmontools nvme-cli mmc-utils unzip
 (cd "$root/luci" && sha256sum --strict -c SHA256SUMS)
 apt-get install -y "$root/luci/axion-luci.deb"
-[[ $(dpkg-query -W -f='${Version}' axion-luci) == '0.1.0~test2' ]]
+expected=$(cat "$root/luci/version.txt")
+[[ "$expected" == '0.1.0~test2' || "$expected" == '0.1.0~test3' ]]
+[[ $(dpkg-query -W -f='${Version}' axion-luci) == "$expected" ]]
 bash "$root/install-casaos.sh" --install "$root/casaos"
 bash "$root/install-fan.sh" "$root/fan"
 install -D -m 0644 "$root/network-plan.conf" /etc/axion/network-plan.conf
@@ -35,6 +37,7 @@ for unit in hostapd.service nftables.service smbd.service nmbd.service nfs-serve
     fi
 done
 # Credentials and keys are generated on the target, not in the image.
+test ! -e /etc/axion-luci/native-write-enabled
 test ! -e /etc/axion-luci/config/rpcd
 test ! -e /etc/axion-luci/tls/key.pem
 test ! -e /var/lib/r3-fan/key

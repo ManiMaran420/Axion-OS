@@ -7,13 +7,12 @@ Nexus Hub is the NAS and app platform. No BananaWRT rootfs or router container i
 | --- | --- |
 | OS | Noble ARM64, existing board and kernel configuration |
 | Network | NetworkManager, ModemManager, hostapd, dnsmasq-base, nftables, VPN tools |
-| Administration | Axion-LuCI v0.1.0-test2 native Debian package |
+| Administration | Axion-LuCI native Debian package (test2 fallback, test3 candidate) |
 | Thermal | Existing R3 Mini fan agent and local web frontend |
 | NAS | CasaOS components, Docker, pinned Nexus Hub catalog |
 | Storage | SMB/NFS tools, SMART, NVMe and MMC diagnostics |
 
-LuCI test2 displays read-only status. Network writes, SMS, package management and system write controls remain unimplemented.
-Use native services from the shell until tested LuCI adapters exist.
+LuCI test3 supports existing NetworkManager profile activation with a checkpoint, curated APT operations and power controls. Writes default off. Profile creation/editing, AP config, SMS, DHCP/DNS and firewall policy remain pending. Test2 is read-only.
 The image does not auto-create a bridge, WAN, DHCP server, route or firewall rules.
 Docker manages its own bridges. Do not flush the global firewall ruleset.
 
@@ -26,6 +25,8 @@ Do not put a GitHub token in the command line, repository or image.
 ```sh
 sudo bash firmware/r3mini/stack/build.sh /path/to/axion-luci_0.1.0.test2_arm64.deb
 ```
+
+For test3, obtain the trusted release or CI artifact checksum and exact source commit independently. Run `sudo bash firmware/r3mini/stack/build.sh PACKAGE SHA256 SOURCE_COMMIT`. Do not calculate trust from an unverified download alone.
 
 The build verifies the exact package digest, version and architecture. It embeds
 CasaOS ARM64 binaries, the Nexus Hub catalog and the fan controller from pinned revisions.
@@ -48,7 +49,7 @@ sudo axion-status
 sudo axion-setup luci
 ```
 
-LuCI prompts for unique credentials. It listens on local HTTPS port 18443.
+LuCI prompts for unique credentials. Test3 writes require local console opt-in: `sudo axion-native-enable enable --console-ready`. It listens on local HTTPS port 18443.
 For Nexus Hub, use a trusted isolated LAN, disconnect WAN and verify firewall isolation first:
 
 ```sh

@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 ]] || { echo 'Usage: build.sh VERIFIED_AXION_LUCI_DEB' >&2; exit 2; }
+[[ $# == 1 || $# == 3 ]] || { echo 'Usage: build.sh VERIFIED_AXION_LUCI_DEB [TRUSTED_TEST3_SHA256 SOURCE_COMMIT]' >&2; exit 2; }
 package=$(realpath "$1")
+shift
 cd "$(dirname "$0")/../../.."
 here=firmware/r3mini/stack
 overlay=userpatches/overlay/axion-stack
@@ -11,7 +12,7 @@ overlay=userpatches/overlay/axion-stack
 }
 bash "$here/test-native.sh"
 mkdir -p "$overlay"
-bash "$here/prepare-luci.sh" "$package" "$overlay/luci"
+bash "$here/prepare-luci.sh" "$package" "$overlay/luci" "$@"
 bash "$here/install-casaos.sh" --prepare "$overlay/casaos"
 bash "$here/prepare-fan.sh" "$overlay/fan"
 for file in install-casaos.sh install-fan.sh axion-setup axion-status; do
