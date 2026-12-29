@@ -1,53 +1,87 @@
-name: TEST - Axion OS BPI-R3 Mini
+name: TEST - Axion OS native BPI-R3 Mini
 on:
+  pull_request:
+    branches: [test]
+    paths:
+      - '.github/workflows/axion-test-build.yml'
+      - 'firmware/r3mini/stack/**'
   push:
     branches: [test]
     paths:
       - '.github/workflows/axion-test-build.yml'
-      - 'config/**'
-      - 'patch/**'
-      - 'lib/**'
-      - 'compile.sh'
-      - 'packages/**'
       - 'firmware/r3mini/stack/**'
   workflow_dispatch:
+    inputs:
+      publish_test:
+        description: 'Authorize public TEST artifact and corresponding LuCI source'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: axion-test-image
+  group: axion-native-test
   cancel-in-progress: false
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash firmware/r3mini/stack/test-native.sh
   image:
-    if: github.ref == 'refs/heads/test'
+    needs: preflight
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test' && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420' && inputs.publish_test
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install router extraction tools
+      - name: Fetch pinned native LuCI and corresponding source
+        env:
+          GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Set the read-only AXION_LUCI_READ_TOKEN Actions secret.' >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/axion-input"
+          cd "$RUNNER_TEMP/axion-input"
+          gh release download v0.1.0-test2 --repo ManiMaran420/Axion-LuCI \
+            --pattern 'axion-luci_0.1.0.test2_arm64.deb' \
+            --pattern 'axion-luci-0.1.0-test2-sources.tar.gz'
+          printf '%s  %s\n' \
+            304ca500c16b6f55c47aab67350c00237f997206ebbc4f2f619aa66788b394b5 axion-luci_0.1.0.test2_arm64.deb \
+            8ada56a7d895ce1bbe6eae622d1e777ea2b827b7803072620b6332b7645b040a axion-luci-0.1.0-test2-sources.tar.gz \
+            > INPUT-SHA256SUMS
+          sha256sum --strict -c INPUT-SHA256SUMS
+          gh api repos/ManiMaran420/Axion-LuCI/commits/v0.1.0-test2 --jq .sha \
+            | grep -Fx 36b4fc050878b590cd20db543a29363b3f01c80f
+          gh api repos/ManiMaran420/Axion-LuCI/tarball/36b4fc050878b590cd20db543a29363b3f01c80f > axion-luci-integration-source.tar.gz
+          tar -tzf axion-luci-integration-source.tar.gz > /dev/null
+      - name: Install build inputs
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq curl u-boot-tools device-tree-compiler squashfs-tools binutils
-      - name: Test router payload preparation
-        run: bash firmware/r3mini/stack/test-prepare-router.sh
-      - name: Build Noble R3 stack image
-        run: |
-          sudo bash firmware/r3mini/stack/build.sh
+          sudo apt-get install -y --no-install-recommends git curl jq
+      - name: Build native Armbian router and NAS image
+        run: sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test2_arm64.deb"
       - name: Record candidate provenance and checksums
         run: |
           set -euo pipefail
-          mkdir -p test-evidence
+          mkdir -p test-evidence/source
           git rev-parse HEAD > test-evidence/source-commit.txt
-          cp userpatches/overlay/axion-stack/router/{source.txt,firmware-info.json} test-evidence/
-          cp userpatches/overlay/axion-stack/router/SHA256SUMS test-evidence/router-SHA256SUMS
-          printf '%s\n' 'TEST ONLY: not hardware tested or approved; no stable release.' > test-evidence/STATUS.txt
+          cp userpatches/overlay/axion-stack/luci/source.txt test-evidence/luci-source.txt
+          cp userpatches/overlay/axion-stack/casaos/catalog-source.txt test-evidence/
+          cp userpatches/overlay/axion-stack/casaos/releases.sha256 test-evidence/casaos-SHA256SUMS
+          cp userpatches/overlay/axion-stack/fan/source.txt test-evidence/fan-source.txt
+          cp "$RUNNER_TEMP/axion-input/"*.tar.gz test-evidence/source/
+          (cd test-evidence/source && sha256sum -- *.tar.gz > SHA256SUMS)
+          printf '%s\n' 'TEST ONLY: native LuCI is read-only. Board boot and routing remain unvalidated.' > test-evidence/STATUS.txt
           cd output/images
           find . -maxdepth 1 -type f \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' \) -print0 | sort -z | xargs -0 -r sha256sum > ../../test-evidence/SHA256SUMS
           test -s ../../test-evidence/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: TEST-Axion-OS-candidate-evidence
+          name: TEST-Axion-OS-native-candidate-evidence
           path: |
             test-evidence/
             output/images/

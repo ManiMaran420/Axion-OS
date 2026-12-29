@@ -4,7 +4,6 @@ set -euo pipefail
 [[ $# -eq 2 ]] || { echo "Usage: $0 --prepare DEST | --validate SOURCE | --smoke-test SOURCE | --install SOURCE" >&2; exit 2; }
 mode=$1
 payload=$(realpath -m "$2")
-script_dir=$(dirname "$(realpath "$0")")
 services=(casaos-gateway casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos)
 configs=(gateway.ini message-bus.conf user-service.conf local-storage.conf app-management.conf casaos.conf)
 fail() { printf 'CasaOS: %s\n' "$*" >&2; exit 1; }
@@ -32,6 +31,7 @@ validate_payload() {
     [[ -n "$(find "$source/catalog/Apps" -name docker-compose.yml -type f -print -quit)" ]] \
         || fail "catalog contains no app docker-compose.yml files"
     require_file "$source/releases.sha256"
+    require_file "$source/catalog-source.txt"
 }
 prepare() (
     [[ ! -e "$payload" ]] || { echo "Payload must not already exist: $payload" >&2; exit 1; }
@@ -78,14 +78,17 @@ PY
     record "$ui"
     extract "$ui"
 
-    # Seed the official default app catalog. Containers still download on demand.
-    fetch https://github.com/IceWhaleTech/CasaOS-AppStore/releases/download/v2.0.25/main.zip main.zip
-    echo "397fd76177faa6cfd0c6c9fdc71bd1876fb2ac27ed8f4d51ae57c94c6f9438ce  main.zip" | sha256sum -c -
-    record main.zip
-    mkdir stage
+    # Seed the pinned Nexus Hub catalog. Containers still download on demand.
+    nexus_commit=4f58d27b82d36f725bfbe4c91f8dd6802e3a87a9
+    git init -q nexus
+    git -C nexus fetch --quiet --depth=1 https://github.com/ManiMaran420/Nexus-Hub.git "$nexus_commit"
+    [[ $(git -C nexus rev-parse FETCH_HEAD) == "$nexus_commit" ]]
+    mkdir -p stage/catalog
     mv build/sysroot stage/sysroot
-    # The release is a sysroot ZIP, not the AppStore source repository.
-    python3 "$script_dir/extract-casaos-catalog.py" main.zip stage/catalog
+    git -C nexus archive "$nexus_commit" Apps category-list.json featured-apps.json recommend-list.json supported-languages.json store-config.json LICENSE NOTICE.md UPSTREAM.md \
+        | tar -xf - -C stage/catalog
+    [[ -z "$(find stage/catalog -type l -print -quit)" ]] || fail 'Catalog contains symlinks'
+    printf '%s\n' "ManiMaran420/Nexus-Hub $nexus_commit" > stage/catalog-source.txt
     cp releases.sha256 stage/
     validate_payload "$work/stage"
     # Run the same offline install into an empty disposable root before kernel
@@ -123,6 +126,7 @@ install_payload() {
     install -d "$root/var/lib/casaos/appstore/default"
     cp -a --no-preserve=ownership "$source/catalog/." "$root/var/lib/casaos/appstore/default/"
     install -m 0644 "$source/releases.sha256" "$root/var/lib/casaos/r3mini-release-checksums.txt"
+    install -m 0644 "$source/catalog-source.txt" "$root/var/lib/casaos/nexus-catalog-source.txt"
     require_file "$root/var/lib/casaos/www/index.html"
     require_file "$root/var/lib/casaos/appstore/default/category-list.json"
 

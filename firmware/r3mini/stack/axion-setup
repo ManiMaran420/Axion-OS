@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
+case "${1:-}" in
+    luci)
+        if [[ ! -s /etc/axion-luci/config/rpcd || ! -s /etc/axion-luci/tls/key.pem ]]; then
+            axion-luci-setup
+        fi
+        systemctl enable --now axion-luci.service
+        echo 'Use SSH port forwarding to 127.0.0.1:18443.'
+        ;;
+    fan)
+        grep -aq 'bananapi,bpi-r3-mini' /sys/firmware/devicetree/base/compatible
+        echo 'Verify PWM polarity and airflow before enabling control.'
+        [[ ${2:-} == --verified-hardware ]] || exit 2
+        systemctl enable --now r3-control@fan.service r3-fan-web.service
+        echo 'Use SSH port forwarding to 127.0.0.1:8891.'
+        ;;
+    nexus)
+        echo 'Use a trusted isolated LAN. Disconnect WAN before initial setup.'
+        echo 'Verify firewall and gateway isolation. No disk is formatted by this command.'
+        [[ ${2:-} == --isolated-lan ]] || exit 2
+        systemctl enable --now docker.service
+        units=(casaos-gateway.service casaos-message-bus.service casaos-user-service.service
+            casaos-local-storage.service casaos-app-management.service casaos.service rclone.service)
+        systemctl enable "${units[@]}"
+        systemctl start "${units[@]}"
+        echo 'Use SSH port forwarding to 127.0.0.1:80.'
+        ;;
+    *) echo 'Usage: axion-setup {luci|fan --verified-hardware|nexus --isolated-lan}'; exit 2 ;;
+esac

@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+printf '%s\n' '=== Axion OS ==='
+uname -r
+dpkg-query -W axion-luci 2>/dev/null || true
+printf '%s\n' '=== Network ==='
+ip -br link
+ip -br addr
+ip route
+nmcli device status || true
+mmcli -L || true
+printf '%s\n' '=== Storage ==='
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
+printf '%s\n' '=== Services ==='
+for unit in NetworkManager ModemManager hostapd nftables axion-luci \
+    r3-control@fan r3-fan-web docker casaos-gateway; do
+    printf '%s: ' "$unit"
+    systemctl is-active "$unit" || true
+done
