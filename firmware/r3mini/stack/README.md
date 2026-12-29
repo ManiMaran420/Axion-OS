@@ -7,7 +7,7 @@ Nexus Hub is the NAS and app platform. No BananaWRT rootfs or router container i
 | --- | --- |
 | OS | Noble ARM64, existing board and kernel configuration |
 | Network | NetworkManager, ModemManager, hostapd, dnsmasq-base, nftables, VPN tools |
-| Administration | Axion-LuCI native Debian package (test2 fallback, test3 candidate) |
+| Administration | Axion-LuCI native Debian package (test3 verified CI; test2 read-only fallback) |
 | Thermal | Existing R3 Mini fan agent and local web frontend |
 | NAS | CasaOS components, Docker, pinned Nexus Hub catalog |
 | Storage | SMB/NFS tools, SMART, NVMe and MMC diagnostics |
@@ -19,14 +19,14 @@ Docker manages its own bridges. Do not flush the global firewall ruleset.
 ## Build locally
 
 Use a fresh Armbian build checkout. Obtain the pinned LuCI package through the
-[authenticated release](https://github.com/ManiMaran420/Axion-LuCI/releases/tag/v0.1.0-test2).
+[authenticated release](https://github.com/ManiMaran420/Axion-LuCI/releases/tag/v0.1.0-test3).
 Do not put a GitHub token in the command line, repository or image.
 
 ```sh
-sudo bash firmware/r3mini/stack/build.sh /path/to/axion-luci_0.1.0.test2_arm64.deb
+sudo bash firmware/r3mini/stack/build.sh /path/to/axion-luci_0.1.0.test3_arm64.deb
 ```
 
-For test3, obtain the trusted release or CI artifact checksum and exact source commit independently. Run `sudo bash firmware/r3mini/stack/build.sh PACKAGE SHA256 SOURCE_COMMIT`. Do not calculate trust from an unverified download alone.
+The verified test3 package and source commit are pinned in `prepare-luci.sh`. The earlier test2 package remains a read-only fallback. Unknown versions and mismatched checksums are rejected. The full image and board hardware still need acceptance testing.
 
 The build verifies the exact package digest, version and architecture. It embeds
 CasaOS ARM64 binaries, the Nexus Hub catalog and the fan controller from pinned revisions.

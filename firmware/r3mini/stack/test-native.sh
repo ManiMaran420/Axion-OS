@@ -21,6 +21,19 @@ if bash prepare-luci.sh "$work/bad.deb" "$work/staged"; then
     echo 'Invalid LuCI package accepted' >&2; exit 1
 fi
 test ! -e "$work/staged"
+# A well-formed ARM64 package with matching version fields is not enough:
+# the release digest and source commitment must also match.
+mkdir -p "$work/deb/DEBIAN"
+printf '%s\n' 'Package: axion-luci' 'Version: 0.1.0~test3' 'Architecture: arm64' 'Maintainer: Test Fixture <test@example.invalid>' 'Description: Untrusted test fixture' > "$work/deb/DEBIAN/control"
+dpkg-deb --build "$work/deb" "$work/tampered.deb"
+if bash prepare-luci.sh "$work/tampered.deb" "$work/staged"; then
+    echo 'Unverified package accepted' >&2; exit 1
+fi
+test ! -e "$work/staged"
+if bash prepare-luci.sh "$work/tampered.deb" "$work/staged" "$(sha256sum "$work/tampered.deb" | cut -d' ' -f1)" 0000000000000000000000000000000000000000; then
+    echo 'Caller-supplied digest bypassed release pin' >&2; exit 1
+fi
+test ! -e "$work/staged"
 p="$work/payload"
 mkdir -p "$p/sysroot/usr/bin" "$p/sysroot/usr/lib/systemd/system" "$p/sysroot/var/lib/casaos/www" "$p/sysroot/etc/casaos" "$p/catalog/Apps/sample"
 for s in casaos-gateway casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-cli; do

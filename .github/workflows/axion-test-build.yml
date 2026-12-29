@@ -46,24 +46,24 @@ jobs:
           test -n "$GH_TOKEN" || { echo 'Set the read-only AXION_LUCI_READ_TOKEN Actions secret.' >&2; exit 1; }
           mkdir -p "$RUNNER_TEMP/axion-input"
           cd "$RUNNER_TEMP/axion-input"
-          gh release download v0.1.0-test2 --repo ManiMaran420/Axion-LuCI \
-            --pattern 'axion-luci_0.1.0.test2_arm64.deb' \
-            --pattern 'axion-luci-0.1.0-test2-sources.tar.gz'
+          gh release download v0.1.0-test3 --repo ManiMaran420/Axion-LuCI \
+            --pattern 'axion-luci_0.1.0.test3_arm64.deb' \
+            --pattern 'axion-luci-0.1.0-test3-sources.tar.gz'
           printf '%s  %s\n' \
-            304ca500c16b6f55c47aab67350c00237f997206ebbc4f2f619aa66788b394b5 axion-luci_0.1.0.test2_arm64.deb \
-            8ada56a7d895ce1bbe6eae622d1e777ea2b827b7803072620b6332b7645b040a axion-luci-0.1.0-test2-sources.tar.gz \
+            d19c8947518e443911af539c9f846e11dad34d8ae23916c3d66dbfe0671cb2f0 axion-luci_0.1.0.test3_arm64.deb \
+            98e52301235cba1a6f64d4cfc3c4ae56bed79e24856da5584273e422eebeb186 axion-luci-0.1.0-test3-sources.tar.gz \
             > INPUT-SHA256SUMS
           sha256sum --strict -c INPUT-SHA256SUMS
-          gh api repos/ManiMaran420/Axion-LuCI/commits/v0.1.0-test2 --jq .sha \
-            | grep -Fx 36b4fc050878b590cd20db543a29363b3f01c80f
-          gh api repos/ManiMaran420/Axion-LuCI/tarball/36b4fc050878b590cd20db543a29363b3f01c80f > axion-luci-integration-source.tar.gz
+          gh api repos/ManiMaran420/Axion-LuCI/commits/v0.1.0-test3 --jq .sha \
+            | grep -Fx 4d25419a41a14d71a21d9cdbf66c94964b72c1f7
+          gh api repos/ManiMaran420/Axion-LuCI/tarball/4d25419a41a14d71a21d9cdbf66c94964b72c1f7 > axion-luci-integration-source.tar.gz
           tar -tzf axion-luci-integration-source.tar.gz > /dev/null
       - name: Install build inputs
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends git curl jq
       - name: Build native Armbian router and NAS image
-        run: sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test2_arm64.deb"
+        run: sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb"
       - name: Record candidate provenance and checksums
         run: |
           set -euo pipefail
@@ -75,7 +75,7 @@ jobs:
           cp userpatches/overlay/axion-stack/fan/source.txt test-evidence/fan-source.txt
           cp "$RUNNER_TEMP/axion-input/"*.tar.gz test-evidence/source/
           (cd test-evidence/source && sha256sum -- *.tar.gz > SHA256SUMS)
-          printf '%s\n' 'TEST ONLY: native LuCI is read-only. Board boot and routing remain unvalidated.' > test-evidence/STATUS.txt
+          printf '%s\n' 'TEST ONLY: native LuCI control writes are disabled until local opt-in. Board boot and routing remain unvalidated.' > test-evidence/STATUS.txt
           cd output/images
           find . -maxdepth 1 -type f \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' \) -print0 | sort -z | xargs -0 -r sha256sum > ../../test-evidence/SHA256SUMS
           test -s ../../test-evidence/SHA256SUMS

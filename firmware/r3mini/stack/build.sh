@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 3 ]] || { echo 'Usage: build.sh VERIFIED_AXION_LUCI_DEB [TRUSTED_TEST3_SHA256 SOURCE_COMMIT]' >&2; exit 2; }
+[[ $# == 1 || $# == 3 ]] || { echo 'Usage: build.sh VERIFIED_AXION_LUCI_DEB [PINNED_TEST3_SHA256 SOURCE_COMMIT]' >&2; exit 2; }
 package=$(realpath "$1")
 shift
 cd "$(dirname "$0")/../../.."
