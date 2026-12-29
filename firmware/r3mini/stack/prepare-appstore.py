@@ -28,6 +28,11 @@ for path,digest in checks.items():
     if hashlib.sha256((dest/path).read_bytes()).hexdigest()!=digest:raise SystemExit('Payload hash mismatch')
 provenance=json.loads((dest/'provenance.json').read_text())
 if provenance['commit']!=meta['commit'] or str(provenance['run'])!=str(meta['run']):raise SystemExit('Unexpected build provenance')
+security=json.loads((dest/'security-summary.json').read_text())
+assert security['status']=='passed' and not any(security.get('counts',{}).get(k,0) for k in ('HIGH','CRITICAL'))
+assert not security.get('high_or_critical',[])
+preflight=json.loads((dest/'ci-preflight.json').read_text())
+assert preflight['schema']>=2 and preflight['observer_tests']['exercised']==meta['observers'] and preflight['observer_tests']['pending']==0
 contracts=json.loads((dest/'contracts.json').read_text())
 assert len(contracts)==meta['apps'] and not any(a['full_port_certified'] for a in contracts)
 tested=json.loads((dest/'observer-tests.json').read_text())
