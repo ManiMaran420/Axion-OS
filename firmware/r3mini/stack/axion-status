@@ -3,7 +3,10 @@
 set -eu
 printf '%s\n' '=== Axion OS ==='
 uname -r
-dpkg-query -W axion-luci 2>/dev/null || true
+dpkg-query -W axion-luci axion-compat axion-appstore axion-actf 2>/dev/null || true
+printf '%s\n' '=== Compatibility test data ==='
+test ! -f /var/lib/axion-actf/latest.json || stat -c 'Latest report: %n (%y)' /var/lib/axion-actf/latest.json
+printf '%s\n' 'Refresh: sudo axion-test-data'
 printf '%s\n' '=== Network ==='
 ip -br link
 ip -br addr

@@ -6,7 +6,7 @@ on:
       - '.github/workflows/axion-test-build.yml'
       - 'firmware/r3mini/stack/**'
   push:
-    branches: [test]
+    branches: [test, feature/native-r3-stack]
     paths:
       - '.github/workflows/axion-test-build.yml'
       - 'firmware/r3mini/stack/**'
@@ -31,7 +31,7 @@ jobs:
       - run: bash firmware/r3mini/stack/test-native.sh
   image:
     needs: preflight
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test' && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420' && inputs.publish_test
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/feature/native-r3-stack') && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420' && inputs.publish_test
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -61,15 +61,36 @@ jobs:
       - name: Install build inputs
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git curl jq
+          sudo apt-get install -y --no-install-recommends git curl jq apt-utils dpkg-dev gnupg
+          df -h
+          free -h
+      - name: Fetch and verify pinned TEST App Store
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          lock=firmware/r3mini/stack/appstore-lock.json
+          gh release download "$(jq -r .tag "$lock")" --repo ManiMaran420/Axion-LuCI-AppStore --pattern axion-prebuilt-arm64.tar.gz --dir "$RUNNER_TEMP/axion-input"
+          python3 firmware/r3mini/stack/prepare-appstore.py "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" "$RUNNER_TEMP/appstore-verified" "$lock"
       - name: Build native Armbian router and NAS image
-        run: sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb"
+        run: |
+          set -euo pipefail
+          sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb" "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" 2>&1 | tee "$RUNNER_TEMP/axion-build.log"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: native-build-log
+          path: ${{ runner.temp }}/axion-build.log
+          if-no-files-found: warn
       - name: Record candidate provenance and checksums
         run: |
           set -euo pipefail
           mkdir -p test-evidence/source
           git rev-parse HEAD > test-evidence/source-commit.txt
           cp userpatches/overlay/axion-stack/luci/source.txt test-evidence/luci-source.txt
+          cp firmware/r3mini/stack/appstore-lock.json test-evidence/
+          cp userpatches/overlay/axion-stack/appstore/source.txt test-evidence/appstore-source.txt
+          cp userpatches/overlay/axion-stack/appstore/package-names.txt test-evidence/
           cp userpatches/overlay/axion-stack/casaos/catalog-source.txt test-evidence/
           cp userpatches/overlay/axion-stack/casaos/releases.sha256 test-evidence/casaos-SHA256SUMS
           cp userpatches/overlay/axion-stack/fan/source.txt test-evidence/fan-source.txt

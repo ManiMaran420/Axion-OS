@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 cd "$(dirname "$0")"
-for f in build.sh customize-image.sh prepare-luci.sh prepare-fan.sh install-fan.sh install-casaos.sh axion-setup axion-status; do
+for f in install-appstore.sh make-offline-repo.sh build.sh customize-image.sh prepare-luci.sh prepare-fan.sh install-fan.sh install-casaos.sh axion-setup axion-status; do
     bash -n "$f"
 done
 # Reject accidental use of the former embedded WRT system.
@@ -16,6 +16,14 @@ grep -q 'IPAddressDeny=any' gateway-local.conf
 grep -q 'IPAddressAllow=localhost' gateway-local.conf
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+python3 -m py_compile prepare-appstore.py
+grep -q 'prepare-appstore.py' build.sh
+grep -q 'install-appstore.sh' customize-image.sh
+printf 'not a bundle\n' > "$work/bad.tar.gz"
+if python3 prepare-appstore.py "$work/bad.tar.gz" "$work/staged-appstore" appstore-lock.json; then
+    echo 'Unverified App Store bundle accepted' >&2; exit 1
+fi
+test ! -e "$work/staged-appstore"
 printf 'not a package\n' > "$work/bad.deb"
 if bash prepare-luci.sh "$work/bad.deb" "$work/staged"; then
     echo 'Invalid LuCI package accepted' >&2; exit 1

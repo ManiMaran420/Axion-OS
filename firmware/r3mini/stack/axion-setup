@@ -3,6 +3,9 @@
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 case "${1:-}" in
+    test-data)
+        exec axion-test-data
+        ;;
     luci)
         if [[ ! -s /etc/axion-luci/config/rpcd || ! -s /etc/axion-luci/tls/key.pem ]]; then
             axion-luci-setup
@@ -28,5 +31,5 @@ case "${1:-}" in
         systemctl start "${units[@]}"
         echo 'Use SSH port forwarding to 127.0.0.1:80.'
         ;;
-    *) echo 'Usage: axion-setup {luci|fan --verified-hardware|nexus --isolated-lan}'; exit 2 ;;
+    *) echo 'Usage: axion-setup {test-data|luci|fan --verified-hardware|nexus --isolated-lan}'; exit 2 ;;
 esac
