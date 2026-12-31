@@ -125,12 +125,30 @@ install_payload() {
 
     install -d "$root/var/lib/casaos/appstore/default"
     cp -a --no-preserve=ownership "$source/catalog/." "$root/var/lib/casaos/appstore/default/"
+    # The pinned PsiTransfer template has a string port target and a shared
+    # administrator password. Keep the original in the source payload only.
+    local psi="$root/var/lib/casaos/appstore/default/Apps/PsiTransfer"
+    if [[ -f "$psi/docker-compose.yml" ]] && grep -Eq 'PSITRANSFER_ADMIN_PASS:[[:space:]]+secret[[:space:]]*$' "$psi/docker-compose.yml"; then
+        install -d "$root/usr/share/axion/quarantine"
+        mv "$psi" "$root/usr/share/axion/quarantine/PsiTransfer"
+        echo 'Excluded unsafe PsiTransfer template from Nexus Hub'
+    fi
     install -m 0644 "$source/releases.sha256" "$root/var/lib/casaos/r3mini-release-checksums.txt"
     install -m 0644 "$source/catalog-source.txt" "$root/var/lib/casaos/nexus-catalog-source.txt"
     require_file "$root/var/lib/casaos/www/index.html"
     require_file "$root/var/lib/casaos/appstore/default/category-list.json"
 
     for svc in "${services[@]}" rclone; do
+        case "$svc" in
+            casaos|casaos-user-service|casaos-local-storage)
+                # Space retries across a gateway restart, with a bounded burst.
+                local drop="$root/etc/systemd/system/$svc.service.d"
+                install -d "$drop"
+                printf '%s\n' '[Unit]' 'Wants=casaos-gateway.service' 'After=casaos-gateway.service' \
+                    'StartLimitIntervalSec=90' 'StartLimitBurst=8' '[Service]' \
+                    'Restart=on-failure' 'RestartSec=5s' > "$drop/50-axion-retry.conf"
+                ;;
+        esac
         systemctl --root="${root:-/}" enable "$svc.service"
         systemctl --root="${root:-/}" is-enabled --quiet "$svc.service" || fail "could not enable $svc"
     done
@@ -145,6 +163,8 @@ case "$mode" in
         smoke_root=$(mktemp -d)
         trap 'rm -rf "$smoke_root"' EXIT
         install_payload "$payload" "$smoke_root"
+        grep -qx "RestartSec=5s" "$smoke_root/etc/systemd/system/casaos.service.d/50-axion-retry.conf"
+        test ! -f "$smoke_root/usr/share/axion/quarantine/PsiTransfer/docker-compose.yml" || test ! -d "$smoke_root/var/lib/casaos/appstore/default/Apps/PsiTransfer"
         ;;
     --install)
         [[ "$(dpkg --print-architecture)" == arm64 ]] || fail "target must be arm64"
