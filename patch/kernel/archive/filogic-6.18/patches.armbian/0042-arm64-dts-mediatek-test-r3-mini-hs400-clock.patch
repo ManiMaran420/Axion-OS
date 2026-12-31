@@ -1,0 +1,44 @@
+Subject: [PATCH] arm64: dts: mediatek: test R3 Mini HS400 clock
+
+Enable HS400 on the test branch. Use the observed BananaWRT DS settings.
+Allow a manual 208 MHz request. This exceeds the eMMC clock rating.
+Keep MPLL unchanged.
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
+index 489b1da..ec31cd0 100644
+--- a/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
++++ b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini.dts
+@@ -172,14 +172,15 @@
+ 
+ &mmc0 {
+ 	bus-width = <8>;
+-	max-frequency = <200000000>;
++	max-frequency = <208000000>;
+ 	pinctrl-names = "default", "state_uhs";
+ 	pinctrl-0 = <&mmc0_pins_default>;
+ 	pinctrl-1 = <&mmc0_pins_uhs>;
+ 	cap-mmc-highspeed;
+ 	cap-mmc-hw-reset;
+ 	mmc-hs200-1_8v;
+-	no-mmc-hs400;
++	mmc-hs400-1_8v;
++	hs400-ds-delay = <0x14014>;
+ 	no-sd;
+ 	no-sdio;
+ 	non-removable;
+@@ -309,6 +310,7 @@
+ 		};
+ 		conf-ds {
+ 			pins = "EMMC_DSL";
++			drive-strength = <16>;
+ 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>; /* pull-down 50K */
+ 		};
+ 		conf-rst {
+@@ -338,6 +340,7 @@
+ 		};
+ 		conf-ds {
+ 			pins = "EMMC_DSL";
++			drive-strength = <16>;
+ 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>; /* pull-down 50K */
+ 		};
+ 		conf-rst {
