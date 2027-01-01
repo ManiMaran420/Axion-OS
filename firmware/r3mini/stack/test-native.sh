@@ -14,6 +14,9 @@ grep -q 'prepare-luci.sh' build.sh
 grep -q 'apt-get install -y "$root/luci/axion-luci.deb"' customize-image.sh
 grep -q 'IPAddressDeny=any' gateway-local.conf
 grep -q 'IPAddressAllow=localhost' gateway-local.conf
+bash -n ../../../extensions/axion-r3-check.sh
+grep -q "ENABLE_EXTENSIONS=docker-ce,axion-r3-check" build.sh
+python3 test-image.py
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 python3 -m py_compile prepare-appstore.py

@@ -26,4 +26,4 @@ install -m 0644 "$here/network-plan.conf" "$overlay/network-plan.conf"
 install -m 0755 "$here/customize-image.sh" userpatches/customize-image.sh
 ./compile.sh build BOARD=bananapir3mini BRANCH=current RELEASE=noble \
     BUILD_MINIMAL=no BUILD_DESKTOP=no KERNEL_CONFIGURE=no EXPERT=yes \
-    ENABLE_EXTENSIONS=docker-ce COMPRESS_OUTPUTIMAGE=sha,img,xz
+    ENABLE_EXTENSIONS=docker-ce,axion-r3-check COMPRESS_OUTPUTIMAGE=sha,img,xz

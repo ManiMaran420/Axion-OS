@@ -3,9 +3,9 @@
 ## Promotion workflow
 
 The December 31 reports cover one board. They do not certify another build.
-Main a473ae0 lacks the native installer. Test 305b04f still embeds a WRT router.
+At audit time, main a473ae0 lacks the native installer. Old test 305b04f embedded a WRT router. PR 11 replaced it in ad49e13.
 Native 4a8d24f lacks the recovery changes from ddfc859.
-Keep one native stack. Review PR 11 before PR 9. Recheck both diffs after each merge.
+Keep one native stack. Review PR 9 after hardware validation.
 Do not promote the embedded router by itself.
 
 1. Run bash firmware/r3mini/stack/test-native.sh on a clean checkout.
@@ -26,7 +26,7 @@ Do not promote the embedded router by itself.
 |---|---|---|
 | P0 CasaOS | Gateway exited 2. Clients hit a stale port. Main failed despite a listening gateway. | Check readiness and retries. Capture the first gateway panic. Verify login, storage and apps after gateway restart. |
 | P0 Access | Gateway permits localhost. LuCI binds loopback. Direct LAN requests can fail by design. | Use README tunnels. Verify isolation from LAN, WAN and Docker. Test authenticated LAN access separately. |
-| P0 Storage | Live DT reports disabled PCIe and no NVMe namespace. Earlier boots varied. | Compare built and live DT paths, PHY, regulator and reset. Check link and namespace before mounting. Never format automatically. |
+| P0 Storage | The diagnostic boot intentionally disabled NVMe. Earlier boots varied. | Compare built and live DT paths, PHY, regulator and reset. Check link and namespace before mounting. Never format automatically. |
 | P0 Boot | Earlier CRC warnings and HS200 fallback. Latest sample shows HS400 x8 at 104 MHz actual, 200 requested. | Check clock parents and divider against the running kernel. Confirm fallback and error-free reads. Avoid forced timing. |
 | P1 Network | eth0 and wlan0 connected. wlan0 carried the default route. eth1 had no carrier. Earlier DNS and SSH failures. | Verify DHCP, DNS, SSH and APT after reboot. Test AP and client separately. Check rollback before routing changes. |
 | P1 Routing | network-plan.conf declares roles only. Docker and nftables can conflict. | Check LAN leases, forwarding, NAT, IPv6 isolation and WAN failover. Preserve Docker rules. |
