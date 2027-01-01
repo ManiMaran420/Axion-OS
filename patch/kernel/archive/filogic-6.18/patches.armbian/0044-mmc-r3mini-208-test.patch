@@ -1,0 +1,104 @@
+Subject: [PATCH] mmc: add opt-in R3 Mini 208 MHz DTB and retry profile
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index b50799b..7567783 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -14,6 +14,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7981b-xiaomi-ax3000t.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-acelink-ew-7886cax.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3-mini.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3-mini-208.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3-emmc.dtbo
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3-nand.dtbo
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt7986a-bananapi-bpi-r3-nor.dtbo
+diff --git a/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini-208.dts b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini-208.dts
+new file mode 100644
+index 0000000..eefa567
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3-mini-208.dts
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "mt7986a-bananapi-bpi-r3-mini.dts"
++
++&mmc0 {
++	max-frequency = <208000000>;
++	axion,hs400-208-test;
++};
+diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
+index f764bde..b6de5a7 100644
+--- a/drivers/mmc/core/mmc.c
++++ b/drivers/mmc/core/mmc.c
+@@ -993,6 +993,16 @@ static int mmc_select_powerclass(struct mmc_card *card)
+ 	return err;
+ }
+ 
++/* Only the separate TEST DTB opts into this out-of-spec rate. */
++static bool axion_r3mini_208(struct mmc_host *host)
++{
++	return host->f_max == 208000000 &&
++	       of_machine_is_compatible("bananapi,bpi-r3mini") &&
++	       of_property_read_bool(host->parent->of_node, "axion,hs400-208-test") &&
++	       (host->caps & MMC_CAP_NONREMOVABLE) &&
++	       (host->caps2 & MMC_CAP2_HS400);
++}
++
+ /*
+  * Set the bus speed for the selected speed mode.
+  */
+@@ -1008,6 +1018,12 @@ static void mmc_set_bus_speed(struct mmc_card *card)
+ 	else if (max_dtr > card->csd.max_dtr)
+ 		max_dtr = card->csd.max_dtr;
+ 
++	if (max_dtr == MMC_HS200_MAX_DTR &&
++	    (mmc_card_hs200(card) || mmc_card_hs400(card)) &&
++	    card->host->ios.bus_width == MMC_BUS_WIDTH_8 &&
++	    axion_r3mini_208(card->host))
++		max_dtr = 208000000;
++
+ 	mmc_set_clock(card->host, max_dtr);
+ }
+ 
+@@ -2427,6 +2443,7 @@ static int mmc_r3mini_init_card(struct mmc_host *host, u32 ocr)
+ 		bool hs200;
+ 		bool hs;
+ 	} profiles[] = {
++		{ 8, 208000000, true, true, true },
+ 		{ 8, 200000000, true, true, true },
+ 		{ 8, 104000000, true, true, true },
+ 		{ 8,  80000000, true, true, true },
+@@ -2443,6 +2460,7 @@ static int mmc_r3mini_init_card(struct mmc_host *host, u32 ocr)
+ 	};
+ 	unsigned int caps = host->caps, caps2 = host->caps2;
+ 	unsigned int f_max = host->f_max;
++	unsigned int first_trial = axion_r3mini_208(host) ? 0 : 1;
+ 	unsigned int i;
+ 	int err = -EIO;
+ 	bool retry;
+@@ -2452,7 +2470,7 @@ static int mmc_r3mini_init_card(struct mmc_host *host, u32 ocr)
+ 	    !(caps2 & MMC_CAP2_NO_SD) || !(caps2 & MMC_CAP2_NO_SDIO))
+ 		return mmc_init_card(host, ocr, NULL, NULL);
+ 
+-	for (i = 0; i < ARRAY_SIZE(profiles); i++) {
++	for (i = first_trial; i < ARRAY_SIZE(profiles); i++) {
+ 		host->caps = caps;
+ 		host->caps2 = caps2;
+ 		host->f_max = min(f_max, profiles[i].clock);
+@@ -2469,7 +2487,7 @@ static int mmc_r3mini_init_card(struct mmc_host *host, u32 ocr)
+ 		if (!profiles[i].hs)
+ 			host->caps &= ~(MMC_CAP_MMC_HIGHSPEED | MMC_CAP_DDR);
+ 
+-		if (i) {
++		if (i != first_trial) {
+ 			mmc_power_cycle(host, ocr);
+ 			mmc_pwrseq_reset(host);
+ 			if ((caps & MMC_CAP_HW_RESET) && host->ops->card_hw_reset)
+@@ -2480,7 +2498,7 @@ static int mmc_r3mini_init_card(struct mmc_host *host, u32 ocr)
+ 		}
+ 
+ 		pr_info("%s: eMMC trial %u: up to %u-bit, %u Hz, HS400=%d\n",
+-			mmc_hostname(host), i + 1, profiles[i].width,
++			mmc_hostname(host), i - first_trial + 1, profiles[i].width,
+ 			host->f_max, profiles[i].hs400);
+ 		retry = false;
+ 		err = mmc_init_card(host, ocr, NULL, &retry);

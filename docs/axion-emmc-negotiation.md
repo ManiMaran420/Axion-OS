@@ -27,3 +27,26 @@ lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
 The trial order is a bounded preference list, not an exhaustive throughput benchmark. A successful tuning and EXT_CSD check do not prove sustained signal integrity. Actual clock depends on the MediaTek clock source and divider. HS400 remains experimental. Record data-strobe tuning results, CRC errors and verified sustained transfers before promotion.
 
 The initial HS400 strobe delay `0x14014` follows the [OpenWrt R3 Mini DTS](https://github.com/openwrt/openwrt/blob/main/target/linux/mediatek/dts/mt7986a-bananapi-bpi-r3-mini.dts). The driver tunes the data strobe during initialization. The actual clock may be less than the requested 200 MHz.
+
+## Optional 208 MHz experiment
+
+The native TEST image adds a separate U-Boot extlinux entry named `Axion-HS400-208-TEST`.
+The original entry remains the default. Only the alternate DTB enables the 208 MHz trial.
+It exceeds the 200 MHz eMMC rating. Data corruption or a failed boot is possible.
+Use a spare board or expendable storage. Verify backups and serial recovery before selecting this entry.
+The test affects Linux HS200 tuning and HS400 operation. It leaves MPLL, BL2 and U-Boot clocks unchanged.
+
+The observed 416 MHz source gives 104 MHz at a 200 MHz request.
+A 208 MHz request permits the MediaTek HS400 divide-by-two mode.
+Lower profiles remain available for retryable initialization failures. They cannot protect against later data errors.
+
+Select the test entry once from the serial boot menu. Inspect the running kernel with these read-only commands.
+
+```sh
+sudo cat /sys/kernel/debug/mmc0/ios
+sudo dmesg | grep -Ei 'eMMC trial|eMMC selected|mmc0|mtk-msdc'
+```
+
+Check for 8 bits, HS400 and an actual clock of 208000000 Hz.
+A requested clock alone does not confirm success. Stop on CRC, timeout or I/O errors.
+Restart and select the original default entry to revert. Do not make the test entry permanent.

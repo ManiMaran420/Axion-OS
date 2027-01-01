@@ -48,3 +48,22 @@ with tempfile.TemporaryDirectory() as tmp:
         path.unlink()
     gate['verify'](root)
 print('Image fixture and negative tests passed')
+
+clock = runpy.run_path(str(Path(__file__).with_name('clock-menu.py')))
+for prefix in ('/', '/boot/'):
+    base = ('label Armbian-unofficial\n  kernel ' + prefix + 'Image\n  initrd ' +
+            prefix + 'uInitrd\n  fdt ' + prefix + clock['DT'] +
+            '.dtb\n  append root=UUID=fixture rootwait rw\n')
+    for header in ('', 'default Armbian-unofficial\ntimeout 100\n'):
+        result = clock['menu'](header + base)
+        assert result.startswith('default Armbian-unofficial\n')
+        assert result.count('default ') == 1 and result.count('timeout ') == 1
+        assert result.count(base) == 1
+        assert result.endswith(base.replace('Armbian-unofficial', clock['LABEL']).replace('.dtb', '-208.dtb'))
+for invalid in (base + base, base.replace('root=', 'bad='), base.replace('.dtb', '-other.dtb')):
+    try:
+        clock['menu'](invalid)
+    except ValueError:
+        continue
+    raise RuntimeError('Accepted invalid extlinux input')
+print('R3 Mini clock menu tests passed')
