@@ -1,112 +1,98 @@
-# Axion R3 stack — TEST
+# Axion R3 native stack — TEST
 
-Armbian owns the kernel and hardware. BananaWRT is the router. CasaOS is the NAS and app platform.
+Armbian owns the kernel and hardware. Axion-LuCI is the system and router console.
+Nexus Hub is the NAS and app platform. No BananaWRT rootfs or router container is included.
 
-## Target topology
+| Layer | Preinstalled |
+| --- | --- |
+| OS | Noble ARM64, existing board and kernel configuration |
+| Network | NetworkManager, ModemManager, hostapd, dnsmasq-base, nftables, VPN tools |
+| Administration | Axion-LuCI native Debian package (test3 verified CI; test2 read-only fallback) |
+| App Store | Pinned TEST-15-1: 208 catalogue entries, 119 native observers, 2 partial ports (IRQbalance now includes native TEST controls); 124 packages including ACTF |
+| Thermal | Existing R3 Mini fan agent and local web frontend |
+| NAS | CasaOS components, Docker, pinned Nexus Hub catalog |
+| Storage | SMB/NFS tools, SMART, NVMe and MMC diagnostics |
 
-```text
-             5G RM520N-GL / Wi-Fi client / optional Ethernet WAN
-                                  |
-                      BananaWRT network namespace
-                      Firewall, DHCP, DNS, VPN, NAT
-                             192.168.60.1
-                                  |
-                         br-lan (host bridge)
-                 +----------------+----------------+
-               eth0 LAN        eth1 LAN        Wi-Fi AP
-                                  |
-                       Armbian 192.168.60.2
-                       CasaOS  192.168.60.3
-                       NVMe NAS + Docker apps
-```
+LuCI test3 supports existing NetworkManager profile activation with a checkpoint, curated APT operations and power controls. Writes default off. Profile creation/editing, AP config, SMS, DHCP/DNS and firewall policy remain pending. Test2 is read-only.
+The image does not auto-create a bridge, WAN, DHCP server, route or firewall rules.
+Docker manages its own bridges. Do not flush the global firewall ruleset.
 
-The TEST build embeds CasaOS, Docker and an ARM64 BananaWRT root filesystem.
-The router uses the original upstream stable 25.12.2 release from 1 December
-2026. The build verifies the release identity and published FIT checksum.
-It extracts only the root filesystem and records the source manifest.
-Armbian provides the kernel, not the BananaWRT kernel.
-No storage is formatted. No first-boot download or manual OCI import is needed.
+## Build locally
 
-The addresses in network-plan.conf are applied only after explicit production activation. CasaOS runs on
-the host; its service IP needs a verified bind configuration. Do not expose
-SMB, SSH or CasaOS to a WAN interface. Same-LAN traffic is normally switched
-at layer 2, not routed through WRT. Use VLANs or separate routed zones if
-all client-to-NAS traffic must pass the WRT firewall.
-
-## Isolated test
-
-Complete Armbian and CasaOS first-boot setup. Use wired or serial console.
-The axion-router service imports the embedded payload and starts the isolated
-router automatically. It generates a unique root password before starting WRT.
+Use a fresh Armbian build checkout. Obtain the pinned LuCI package through the
+[authenticated release](https://github.com/ManiMaran420/Axion-LuCI/releases/tag/v0.1.0-test3).
+Do not put a GitHub token in the command line, repository or image.
 
 ```sh
-sudo systemctl status axion-router
-sudo journalctl -u axion-router -b
-sudo r3-stack status
-sudo r3-stack plan
-sudo cat /var/lib/axion/router-password
+# Obtain the pinned App Store bundle at the public release below.
+sudo apt-get install apt-utils dpkg-dev gnupg
+sudo bash firmware/r3mini/stack/build.sh /path/to/axion-luci_0.1.0.test3_arm64.deb /path/to/axion-prebuilt-arm64.tar.gz
 ```
 
-Open LuCI from the Armbian host or an SSH tunnel:
+[App Store TEST-15-1 bundle](https://github.com/ManiMaran420/Axion-LuCI-AppStore/releases/tag/test-15-1) is verified against appstore-lock.json, including every package's SHA-256, ARM64 observer evidence, real IRQbalance service control/rollback/default restoration and disposable signing tests, and the no-HIGH/CRITICAL runtime CVE gate. The target image still needs its own security and physical hardware acceptance checks. The image embeds an independently signed **offline** APT snapshot; its disposable private key never enters the image. Public remote APT updates require separately configured signing. No unported application is installed. The native IRQbalance prerequisite is preinstalled with its service disabled until the administrator opts in.
+
+The verified test3 package and source commit are pinned in `prepare-luci.sh`. The earlier test2 package remains a read-only fallback. Unknown versions and mismatched checksums are rejected. The full image and board hardware still need acceptance testing.
+
+The build verifies the exact package digest, version and architecture. It embeds
+CasaOS ARM64 binaries, the Nexus Hub catalog and the fan controller from pinned revisions.
+It does not download the management applications on first boot.
+Application containers still download on demand.
+
+Maintainers can run the public TEST workflow manually after setting the read-only
+`AXION_LUCI_READ_TOKEN` secret. The workflow requires explicit approval for
+public TEST artifact and corresponding source distribution. No secret enters the
+build environment or artifact. Review licenses and corresponding sources before publication.
+The old WRT image and archived signatures are not approval of this new profile.
+
+## First boot
+
+Keep SPI-NAND recovery and verified eMMC backups. Use the local serial console.
+Complete Armbian setup. Run:
 
 ```sh
-ssh -N -L 8089:192.168.61.1:80 USER@BOARD_IP
+sudo axion-test-data
+sudo axion-status
+sudo axion-setup luci
 ```
 
-Open http://127.0.0.1:8089 and log in as root. Change the initial password.
-The internal bridge has no physical ports, DHCP, WAN or published ports.
-The first-boot service fails closed if the router cannot start with limited
-capabilities, configure LAN, load the firewall or respond to LuCI.
+The hardware/compatibility preflight runs automatically at boot and daily. Manual refresh with `sudo axion-test-data` writes `/var/lib/axion-actf/latest.json` (root-only). Share the report manually; no automatic upload. The 208 contracts flag missing adapters and drivers, not verified operations. Never install an OpenWrt kernel module.
 
-Router components retain their upstream licenses. The payload retains the
-upstream manifest and package records. See the [BananaWRT source](https://github.com/SuperKali/BananaWRT)
-and [ImmortalWrt source](https://github.com/immortalwrt/immortalwrt).
-Review corresponding-source obligations before stable redistribution.
-The published checksum is not an independent release signature.
+The App Store is preinstalled: run `sudo axion-appstore` and forward SSH port 18861 to localhost. Enter its short-lived session key in the browser. App packages are installed from the local APT snapshot. The observer packages only report status, not control underlying services. The installed IRQbalance partial port has a native configuration and rollback panel. It is not hardware-certified.
 
-## Production routing trial (prebuilt, opt-in)
- 
-The TEST image contains the production controller, NetworkManager/ModemManager
-and the 15-second WAN reconciliation timer. Install does not change the live
-network. Armbian owns the physical Wi-Fi radios and RM520N USB MBIM driver;
-WRT owns the IPv4 gateway, DHCP, DNS and LAN-to-WAN firewall. Separate
-point-to-point transit links and policy routing prevent a failed WAN from using
-the other provider's host route. Wi-Fi WAN is preferred; 5G is standby. Two
-consecutive reachability checks change route selection after initial activation.
-Both providers use host egress NAT in addition to WRT NAT. IPv6, direct LuCI
-radio/modem control, inbound WAN port forwards and bonding are not included.
-
-On a **local serial console** (not SSH), verify interface names, distinct Wi-Fi
-PHYs, AP support and existing client profile credentials. An existing br-lan,
-active bridge members, or conflicting subnets cause preflight to stop; migrate
-those configurations separately with backups. Back up the current system.
+LuCI prompts for unique credentials. Test3 writes require local console opt-in: `sudo axion-native-enable enable --console-ready`. It listens on local HTTPS port 18443.
+For Nexus Hub, use a trusted isolated LAN, disconnect WAN and verify firewall isolation first:
 
 ```sh
-sudo r3-stack status
-sudo r3-production activate --wifi-profile R3-WiFi-5G --cell-profile r3mini-cellular --apn ebouygtel.com
-sudo r3-production status
-sudo cat /var/lib/axion/production/ap-password
+sudo axion-setup nexus --isolated-lan
 ```
 
-Connect a test device to Ethernet and then to the Axion-R3 AP. Check DHCP,
-DNS, LuCI at 192.168.60.1, host at .2, CasaOS at .3, WAN tests with each
-provider disconnected and access after reconnect. Once verified, confirm
-from the serial console before the ten-minute timer (started before cutover)
-expires:
+The gateway runs with localhost-only systemd IP filters. Confirm that these filters
+work on the physical MT7986A system before connecting WAN. Do not expose the unconfigured NAS.
+The command does not format storage. Select and mount the NVMe explicitly.
+Keep the eMMC boot partitions protected. Do not move Docker data until a mount is validated.
+
+Use the existing fan service after verifying board type, PWM polarity and airflow:
 
 ```sh
-sudo r3-production confirm
-# Or restore previous active NetworkManager profiles and WRT configuration:
-sudo r3-production rollback
+sudo axion-setup fan --verified-hardware
 ```
 
-An unconfirmed trial also rolls back after reboot. Snapshots remain under
-/var/lib/axion/production; after checking rollback manually, rename this
-directory to a new backup name before attempting another trial. The generated
-AP key is unique per activation. The cell profile is cloned if present;
-otherwise a new GSM connection is created with the configured APN.
-CasaOS .3 is a host IP alias, not a separately isolated container; service
-binds and Docker-published app ports need on-board verification. Same-LAN
-traffic is switched, not routed through WRT. No untested VLAN or firmware
-updates are applied. Keep MAIN unchanged until actual Ethernet, Wi-Fi, MBIM,
-failover, recovery and reboot tests pass.
+SSH access from a trusted host:
+
+```sh
+ssh -N -L 18443:127.0.0.1:18443 -L 8080:127.0.0.1:80 -L 8891:127.0.0.1:8891 -L 18861:127.0.0.1:18861 USER@BOARD_IP
+```
+
+- LuCI: https://localhost:18443/cgi-bin/luci/admin/status/axion
+- Nexus Hub: http://localhost:8080
+- App Store: http://localhost:18861 (while the authenticated session is running)
+- Fan Control: http://localhost:8891
+
+Compare the LuCI TLS fingerprint independently. No default administrator password or fan key is embedded.
+
+## Acceptance
+
+Test console boot, eMMC, NVMe, Ethernet, Wi-Fi, MBIM, fan cooling, CasaOS and storage.
+Test networking changes with rollback before enabling a router policy.
+Confirm no WRT rootfs, no WRT container, and no credentials in the image.
+Use a recovery medium and verified full eMMC backup including boot0/boot1 and the user area before flashing. The disk image is not a BL2/FIP or boot-partition upgrade; do not overwrite existing boot0/boot1/BL2 or firmware. Verify kernel and boot-chain compatibility individually. Keep MAIN unchanged until hardware approval. 

@@ -1,9 +1,0 @@
-[Unit]
-Description=Reconcile Axion production network and WAN health
-After=NetworkManager.service docker.service axion-router.service
-ConditionPathExists=/var/lib/axion/production/state.json
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/r3-production refresh
-TimeoutStartSec=150

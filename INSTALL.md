@@ -10,3 +10,7 @@
 6. Confirm console boot, root storage, networking, NVMe, modem, thermals and restoration before approval.
 
 No independent Axion OS stable image has been established by the branding project. [Release policy](RELEASE-POLICY.md)
+
+## Native preinstalled TEST profile
+
+Follow the [native R3 stack guide](firmware/r3mini/stack/README.md) to build the integrated image with the pinned LuCI package. No WRT rootfs is included. Complete serial-console setup before testing the services.

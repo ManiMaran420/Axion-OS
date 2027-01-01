@@ -27,6 +27,12 @@ Keep existing bootloader and recovery procedures. Test modified storage configur
 
 See the [original build guide](UPSTREAM.md).
 
-## R3 router and NAS stack (TEST)
+## Native R3 router and NAS stack (TEST)
 
-See the [R3 stack](firmware/r3mini/stack/README.md). Armbian hosts the drivers, BananaWRT routes traffic, and CasaOS serves NAS and apps. The firmware supplies a WRT staging utility without changing live networking.
+See the [R3 stack](firmware/r3mini/stack/README.md).
+
+- Axion OS: Armbian, drivers, systemd and hardware services.
+- Axion-LuCI: native system and router console, currently read-only.
+- Nexus Hub: CasaOS, storage and Docker applications.
+
+No embedded WRT system. Use native Linux network services. No live network cutover at installation.

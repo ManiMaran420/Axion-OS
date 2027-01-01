@@ -18,7 +18,7 @@ Lean. Powerful. Stable. Open.
 - Docker and home-server integration.
 - Reliable boot and recovery.
 
-These are development goals, not a guarantee of hardware compatibility. This branding change does not create a new OS image.
+Hardware compatibility still requires board validation. The native TEST profile is an experimental image build.
 
 ## Build and contribute
 
@@ -27,7 +27,7 @@ These are development goals, not a guarantee of hardware compatibility. This bra
 - [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Fork contributions](CONTRIBUTING-AXION.md).
 - [Fork Actions](https://github.com/ManiMaran420/Axion-OS/actions) — build status and available artifacts.
 
-Build commands, release identifiers and the Armbian toolchain remain unchanged.
+The [native R3 TEST profile](firmware/r3mini/stack/README.md) builds Axion OS with Axion-LuCI, CasaOS and Nexus Hub preinstalled. It replaces the former embedded WRT profile. The stable channel and upstream Armbian toolchain remain unchanged.
 
 ## Special thanks
 

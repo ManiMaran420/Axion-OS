@@ -4,7 +4,6 @@ set -euo pipefail
 [[ $# -eq 2 ]] || { echo "Usage: $0 --prepare DEST | --validate SOURCE | --smoke-test SOURCE | --install SOURCE" >&2; exit 2; }
 mode=$1
 payload=$(realpath -m "$2")
-script_dir=$(dirname "$(realpath "$0")")
 services=(casaos-gateway casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos)
 configs=(gateway.ini message-bus.conf user-service.conf local-storage.conf app-management.conf casaos.conf)
 fail() { printf 'CasaOS: %s\n' "$*" >&2; exit 1; }
@@ -32,6 +31,7 @@ validate_payload() {
     [[ -n "$(find "$source/catalog/Apps" -name docker-compose.yml -type f -print -quit)" ]] \
         || fail "catalog contains no app docker-compose.yml files"
     require_file "$source/releases.sha256"
+    require_file "$source/catalog-source.txt"
 }
 prepare() (
     [[ ! -e "$payload" ]] || { echo "Payload must not already exist: $payload" >&2; exit 1; }
@@ -78,14 +78,17 @@ PY
     record "$ui"
     extract "$ui"
 
-    # Seed the official default app catalog. Containers still download on demand.
-    fetch https://github.com/IceWhaleTech/CasaOS-AppStore/releases/download/v2.0.25/main.zip main.zip
-    echo "397fd76177faa6cfd0c6c9fdc71bd1876fb2ac27ed8f4d51ae57c94c6f9438ce  main.zip" | sha256sum -c -
-    record main.zip
-    mkdir stage
+    # Seed the pinned Nexus Hub catalog. Containers still download on demand.
+    nexus_commit=4f58d27b82d36f725bfbe4c91f8dd6802e3a87a9
+    git init -q nexus
+    git -C nexus fetch --quiet --depth=1 https://github.com/ManiMaran420/Nexus-Hub.git "$nexus_commit"
+    [[ $(git -C nexus rev-parse FETCH_HEAD) == "$nexus_commit" ]]
+    mkdir -p stage/catalog
     mv build/sysroot stage/sysroot
-    # The release is a sysroot ZIP, not the AppStore source repository.
-    python3 "$script_dir/extract-casaos-catalog.py" main.zip stage/catalog
+    git -C nexus archive "$nexus_commit" Apps category-list.json featured-apps.json recommend-list.json supported-languages.json store-config.json LICENSE NOTICE.md UPSTREAM.md \
+        | tar -xf - -C stage/catalog
+    [[ -z "$(find stage/catalog -type l -print -quit)" ]] || fail 'Catalog contains symlinks'
+    printf '%s\n' "ManiMaran420/Nexus-Hub $nexus_commit" > stage/catalog-source.txt
     cp releases.sha256 stage/
     validate_payload "$work/stage"
     # Run the same offline install into an empty disposable root before kernel
@@ -122,11 +125,66 @@ install_payload() {
 
     install -d "$root/var/lib/casaos/appstore/default"
     cp -a --no-preserve=ownership "$source/catalog/." "$root/var/lib/casaos/appstore/default/"
+    # The pinned PsiTransfer template has a string port target and a shared
+    # administrator password. Keep the original in the source payload only.
+    local psi="$root/var/lib/casaos/appstore/default/Apps/PsiTransfer"
+    if [[ -f "$psi/docker-compose.yml" ]] && grep -Eq 'PSITRANSFER_ADMIN_PASS:[[:space:]]+secret[[:space:]]*$' "$psi/docker-compose.yml"; then
+        install -d "$root/usr/share/axion/quarantine"
+        mv "$psi" "$root/usr/share/axion/quarantine/PsiTransfer"
+        echo 'Excluded unsafe PsiTransfer template from Nexus Hub'
+    fi
     install -m 0644 "$source/releases.sha256" "$root/var/lib/casaos/r3mini-release-checksums.txt"
+    install -m 0644 "$source/catalog-source.txt" "$root/var/lib/casaos/nexus-catalog-source.txt"
     require_file "$root/var/lib/casaos/www/index.html"
     require_file "$root/var/lib/casaos/appstore/default/category-list.json"
 
+    install -d "$root/usr/local/libexec"
+    cat > "$root/usr/local/libexec/axion-wait-gateway" <<'GATE'
+#!/usr/bin/python3
+import pathlib
+import socket
+import time
+import urllib.parse
+
+def ready():
+    path = pathlib.Path('/run/casaos/management.url')
+    try:
+        with socket.create_connection(('127.0.0.1', 80), timeout=1):
+            pass
+        raw = path.read_text().strip()
+        url = urllib.parse.urlsplit(raw if '://' in raw else '//' + raw)
+        if url.hostname not in ('localhost', '127.0.0.1', '::1', '::', '0.0.0.0') or not url.port:
+            return False
+        host = '::1' if url.hostname == '::1' else '127.0.0.1'
+        with socket.create_connection((host, url.port), timeout=1):
+            return True
+    except (OSError, ValueError):
+        return False
+
+if __name__ == '__main__':
+    deadline = time.monotonic() + 40
+    consecutive = 0
+    while time.monotonic() < deadline:
+        consecutive = consecutive + 1 if ready() else 0
+        if consecutive >= 3:
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit('CasaOS gateway did not stabilize')
+GATE
+    chmod 0755 "$root/usr/local/libexec/axion-wait-gateway"
     for svc in "${services[@]}" rclone; do
+        case "$svc" in
+            casaos|casaos-user-service|casaos-local-storage)
+                # Space retries across a gateway restart, with a bounded burst.
+                local drop="$root/etc/systemd/system/$svc.service.d"
+                install -d "$drop"
+                printf '%s\n' '[Unit]' 'Wants=casaos-gateway.service' 'After=casaos-gateway.service' \
+                    'StartLimitIntervalSec=90' 'StartLimitBurst=8' '[Service]' \
+                    'ExecStartPre=/usr/local/libexec/axion-wait-gateway' \
+                    'Restart=on-failure' 'RestartSec=5s' > "$drop/50-axion-retry.conf"
+                ;;
+        esac
         systemctl --root="${root:-/}" enable "$svc.service"
         systemctl --root="${root:-/}" is-enabled --quiet "$svc.service" || fail "could not enable $svc"
     done
@@ -141,6 +199,34 @@ case "$mode" in
         smoke_root=$(mktemp -d)
         trap 'rm -rf "$smoke_root"' EXIT
         install_payload "$payload" "$smoke_root"
+        helper="$smoke_root/usr/local/libexec/axion-wait-gateway"
+        test -x "$helper"
+        for unit in casaos casaos-local-storage casaos-user-service; do
+            grep -Fxq 'ExecStartPre=/usr/local/libexec/axion-wait-gateway' "$smoke_root/etc/systemd/system/$unit.service.d/50-axion-retry.conf"
+        done
+        python3 - "$helper" <<'CHECK'
+import runpy, sys
+from unittest.mock import patch
+ready = runpy.run_path(sys.argv[1])['ready']
+with patch('pathlib.Path.read_text') as read, patch('socket.create_connection') as connect:
+    read.return_value = 'http://127.0.0.1:33977'
+    assert ready()
+    assert connect.call_args.args[0] == ('127.0.0.1', 33977)
+    read.return_value = '[::]:34703'
+    assert ready()
+    assert connect.call_args.args[0] == ('127.0.0.1', 34703)
+    read.return_value = '127.0.0.1:33977'
+    connect.side_effect = [connect.return_value, ConnectionRefusedError()]
+    assert not ready()
+    connect.side_effect = None
+    read.side_effect = FileNotFoundError()
+    assert not ready()
+    read.side_effect = None
+    read.return_value = 'http://example.org:80'
+    assert not ready()
+CHECK
+        grep -qx "RestartSec=5s" "$smoke_root/etc/systemd/system/casaos.service.d/50-axion-retry.conf"
+        test ! -f "$smoke_root/usr/share/axion/quarantine/PsiTransfer/docker-compose.yml" || test ! -d "$smoke_root/var/lib/casaos/appstore/default/Apps/PsiTransfer"
         ;;
     --install)
         [[ "$(dpkg --print-architecture)" == arm64 ]] || fail "target must be arm64"
