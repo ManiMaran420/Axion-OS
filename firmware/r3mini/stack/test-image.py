@@ -67,3 +67,15 @@ for invalid in (base + base, base.replace('root=', 'bad='), base.replace('.dtb',
         continue
     raise RuntimeError('Accepted invalid extlinux input')
 print('R3 Mini clock menu tests passed')
+
+verify_clock = runpy.run_path(str(Path(__file__).with_name('verify-clock.py')))
+valid = clock['menu'](base)
+verify_clock['verify_menu'](valid)
+for altered in (base, valid.replace('default Armbian-unofficial', 'default ' + clock['LABEL']),
+                valid.replace('-208.dtb', '.dtb')):
+    try:
+        verify_clock['verify_menu'](altered)
+    except ValueError:
+        continue
+    raise RuntimeError('Accepted incorrect final clock menu')
+print('Final clock menu validation passed')
