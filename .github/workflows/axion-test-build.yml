@@ -31,7 +31,11 @@ jobs:
       - run: bash firmware/r3mini/stack/test-native.sh
   image:
     needs: preflight
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/feature/native-r3-stack') && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420' && inputs.publish_test
+    if: >-
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/test' &&
+        contains(github.event.head_commit.message, '[validate-image]'))) &&
+      (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/feature/native-r3-stack') && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -65,7 +69,7 @@ jobs:
             echo "::error::Firmware build needs at least 35 GiB free before starting; use a larger Linux runner."
             exit 1
           fi
-      - name: Fetch pinned native LuCI and corresponding source
+      - name: Fetch pinned native LuCI
         env:
           GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
         run: |
@@ -74,15 +78,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/axion-input"
           cd "$RUNNER_TEMP/axion-input"
           gh release download v0.1.0-test3 --repo ManiMaran420/Axion-LuCI \
-            --pattern 'axion-luci_0.1.0.test3_arm64.deb' \
-            --pattern 'axion-luci-0.1.0-test3-sources.tar.gz'
+            --pattern 'axion-luci_0.1.0.test3_arm64.deb'
           printf '%s  %s\n' \
             d19c8947518e443911af539c9f846e11dad34d8ae23916c3d66dbfe0671cb2f0 axion-luci_0.1.0.test3_arm64.deb \
-            98e52301235cba1a6f64d4cfc3c4ae56bed79e24856da5584273e422eebeb186 axion-luci-0.1.0-test3-sources.tar.gz \
             > INPUT-SHA256SUMS
           sha256sum --strict -c INPUT-SHA256SUMS
           gh api repos/ManiMaran420/Axion-LuCI/commits/v0.1.0-test3 --jq .sha \
             | grep -Fx 4d25419a41a14d71a21d9cdbf66c94964b72c1f7
+      - name: Fetch corresponding source for authorized publication
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
+        env:
+          GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/axion-input"
+          gh release download v0.1.0-test3 --repo ManiMaran420/Axion-LuCI --pattern 'axion-luci-0.1.0-test3-sources.tar.gz'
+          echo '98e52301235cba1a6f64d4cfc3c4ae56bed79e24856da5584273e422eebeb186  axion-luci-0.1.0-test3-sources.tar.gz' | sha256sum --strict -c -
           gh api repos/ManiMaran420/Axion-LuCI/tarball/4d25419a41a14d71a21d9cdbf66c94964b72c1f7 > axion-luci-integration-source.tar.gz
           tar -tzf axion-luci-integration-source.tar.gz > /dev/null
       - name: Install build inputs
@@ -102,14 +113,16 @@ jobs:
       - name: Build native Armbian router and NAS image
         run: |
           set -euo pipefail
-          sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb" "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" 2>&1 | tee "$RUNNER_TEMP/axion-build.log"
+          sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb" "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" >"$RUNNER_TEMP/axion-build.log" 2>&1
+          find output/images -maxdepth 1 -type f -name '*.img*' -size +100M -print | grep -E '\.img(\.xz|\.gz)?$'
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.publish_test
         with:
           name: native-build-log
           path: ${{ runner.temp }}/axion-build.log
           if-no-files-found: warn
       - name: Record candidate provenance and checksums
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
         run: |
           set -euo pipefail
           mkdir -p test-evidence/source
@@ -128,6 +141,7 @@ jobs:
           find . -maxdepth 1 -type f \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' \) -print0 | sort -z | xargs -0 -r sha256sum > ../../test-evidence/SHA256SUMS
           test -s ../../test-evidence/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
         with:
           name: TEST-Axion-OS-native-candidate-evidence
           path: |
