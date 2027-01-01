@@ -138,6 +138,41 @@ install_payload() {
     require_file "$root/var/lib/casaos/www/index.html"
     require_file "$root/var/lib/casaos/appstore/default/category-list.json"
 
+    install -d "$root/usr/local/libexec"
+    cat > "$root/usr/local/libexec/axion-wait-gateway" <<'GATE'
+#!/usr/bin/python3
+import pathlib
+import socket
+import time
+import urllib.parse
+
+def ready():
+    path = pathlib.Path('/run/casaos/management.url')
+    try:
+        with socket.create_connection(('127.0.0.1', 80), timeout=1):
+            pass
+        raw = path.read_text().strip()
+        url = urllib.parse.urlsplit(raw if '://' in raw else '//' + raw)
+        if url.hostname not in ('localhost', '127.0.0.1', '::1', '::', '0.0.0.0') or not url.port:
+            return False
+        host = '::1' if url.hostname == '::1' else '127.0.0.1'
+        with socket.create_connection((host, url.port), timeout=1):
+            return True
+    except (OSError, ValueError):
+        return False
+
+if __name__ == '__main__':
+    deadline = time.monotonic() + 40
+    consecutive = 0
+    while time.monotonic() < deadline:
+        consecutive = consecutive + 1 if ready() else 0
+        if consecutive >= 3:
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit('CasaOS gateway did not stabilize')
+GATE
+    chmod 0755 "$root/usr/local/libexec/axion-wait-gateway"
     for svc in "${services[@]}" rclone; do
         case "$svc" in
             casaos|casaos-user-service|casaos-local-storage)
@@ -146,6 +181,7 @@ install_payload() {
                 install -d "$drop"
                 printf '%s\n' '[Unit]' 'Wants=casaos-gateway.service' 'After=casaos-gateway.service' \
                     'StartLimitIntervalSec=90' 'StartLimitBurst=8' '[Service]' \
+                    'ExecStartPre=/usr/local/libexec/axion-wait-gateway' \
                     'Restart=on-failure' 'RestartSec=5s' > "$drop/50-axion-retry.conf"
                 ;;
         esac
@@ -163,6 +199,32 @@ case "$mode" in
         smoke_root=$(mktemp -d)
         trap 'rm -rf "$smoke_root"' EXIT
         install_payload "$payload" "$smoke_root"
+        helper="$smoke_root/usr/local/libexec/axion-wait-gateway"
+        test -x "$helper"
+        for unit in casaos casaos-local-storage casaos-user-service; do
+            grep -Fxq 'ExecStartPre=/usr/local/libexec/axion-wait-gateway' "$smoke_root/etc/systemd/system/$unit.service.d/50-axion-retry.conf"
+        done
+        python3 - "$helper" <<'CHECK'
+import runpy, sys
+from unittest.mock import patch
+ready = runpy.run_path(sys.argv[1])['ready']
+with patch('pathlib.Path.read_text') as read, patch('socket.create_connection') as connect:
+    read.return_value = 'http://127.0.0.1:33977'
+    assert ready()
+    assert connect.call_args.args[0] == ('127.0.0.1', 33977)
+    read.return_value = '[::]:34703'
+    assert ready()
+    assert connect.call_args.args[0] == ('127.0.0.1', 34703)
+    read.return_value = '127.0.0.1:33977'
+    connect.side_effect = [connect.return_value, ConnectionRefusedError()]
+    assert not ready()
+    connect.side_effect = None
+    read.side_effect = FileNotFoundError()
+    assert not ready()
+    read.side_effect = None
+    read.return_value = 'http://example.org:80'
+    assert not ready()
+CHECK
         grep -qx "RestartSec=5s" "$smoke_root/etc/systemd/system/casaos.service.d/50-axion-retry.conf"
         test ! -f "$smoke_root/usr/share/axion/quarantine/PsiTransfer/docker-compose.yml" || test ! -d "$smoke_root/var/lib/casaos/appstore/default/Apps/PsiTransfer"
         ;;

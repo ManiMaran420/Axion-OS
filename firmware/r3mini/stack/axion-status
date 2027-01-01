@@ -17,7 +17,20 @@ printf '%s\n' '=== Storage ==='
 lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
 printf '%s\n' '=== Services ==='
 for unit in NetworkManager ModemManager hostapd nftables axion-luci \
-    r3-control@fan r3-fan-web docker casaos-gateway; do
+    r3-control@fan r3-fan-web docker casaos-gateway casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos axion-luci-ubus axion-luci-rpc; do
     printf '%s: ' "$unit"
     systemctl is-active "$unit" || true
 done
+printf '%s\n' '=== Local management (use SSH forwarding) ==='
+curl -q --noproxy '*' -fsS --max-time 4 -o /dev/null -w 'Gateway HTTP %{http_code}\n' http://127.0.0.1/ || echo 'Gateway unavailable'
+for unit in casaos-gateway casaos-user-service casaos-local-storage casaos; do
+    systemctl show "$unit" -p Id -p Result -p NRestarts || true
+done
+printf '%s\n' '=== Hardware ==='
+for node in /proc/device-tree/*/pcie@*/status /proc/device-tree/pcie@*/status; do
+    [[ -r "$node" ]] || continue
+    printf '%s %s\n' "$node" "$(tr -d '\000' < "$node")"
+done
+if [[ -r /sys/kernel/debug/mmc0/ios ]]; then
+    grep -E 'clock:|bus width:|timing spec:' /sys/kernel/debug/mmc0/ios || true
+fi
