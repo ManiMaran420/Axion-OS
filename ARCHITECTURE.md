@@ -26,3 +26,13 @@ The target is community supported. It uses the Filogic family, current kernel br
 Keep existing bootloader and recovery procedures. Test modified storage configurations on recoverable hardware before release.
 
 See the [original build guide](UPSTREAM.md).
+
+## Native R3 router and NAS stack (TEST)
+
+See the [R3 stack](firmware/r3mini/stack/README.md).
+
+- Axion OS: Armbian, drivers, systemd and hardware services.
+- Axion-LuCI: native system and router console, currently read-only.
+- Nexus Hub: CasaOS, storage and Docker applications.
+
+No embedded WRT system. Use native Linux network services. No live network cutover at installation.

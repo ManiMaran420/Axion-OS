@@ -1,0 +1,158 @@
+name: TEST - Axion OS native BPI-R3 Mini
+on:
+  pull_request:
+    branches: [test]
+    paths:
+      - '.github/workflows/axion-test-build.yml'
+      - 'firmware/r3mini/stack/**'
+  push:
+    branches: [test, feature/native-r3-stack]
+    paths:
+      - '.github/workflows/axion-test-build.yml'
+      - 'firmware/r3mini/stack/**'
+  workflow_dispatch:
+    inputs:
+      publish_test:
+        description: 'Authorize public TEST artifact and corresponding LuCI source'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: axion-native-test
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash firmware/r3mini/stack/test-native.sh
+  image:
+    needs: preflight
+    if: >-
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/test' &&
+        contains(github.event.head_commit.message, '[validate-image]'))) &&
+      (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/feature/native-r3-stack') && github.repository == 'ManiMaran420/Axion-OS' && github.actor == 'ManiMaran420' && github.triggering_actor == 'ManiMaran420'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reclaim disposable runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Before cleanup"
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          df -i "$GITHUB_WORKSPACE"
+          # Hosted Linux image contains SDKs unrelated to this ARM64 firmware build.
+          # Fixed system paths only; never remove checkout, build inputs or artifacts.
+          for path in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell /usr/share/swift /opt/hostedtoolcache/CodeQL; do
+            if [[ -d "$path" ]]; then
+              echo "Removing unused preinstalled SDK: $path"
+              sudo rm -rf -- "$path"
+            fi
+          done
+          sudo apt-get clean
+          if command -v docker >/dev/null && sudo docker info >/dev/null 2>&1; then
+            sudo docker image prune --all --force
+          fi
+          echo "After cleanup"
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          df -i "$GITHUB_WORKSPACE"
+          available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'END {print $4}')"
+          if (( available_kib < 35 * 1024 * 1024 )); then
+            echo "::error::Firmware build needs at least 35 GiB free before starting; use a larger Linux runner."
+            exit 1
+          fi
+      - name: Fetch pinned native LuCI
+        env:
+          GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Set the read-only AXION_LUCI_READ_TOKEN Actions secret.' >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/axion-input"
+          cd "$RUNNER_TEMP/axion-input"
+          gh release download v0.1.0-test3 --repo ManiMaran420/Axion-LuCI \
+            --pattern 'axion-luci_0.1.0.test3_arm64.deb'
+          printf '%s  %s\n' \
+            d19c8947518e443911af539c9f846e11dad34d8ae23916c3d66dbfe0671cb2f0 axion-luci_0.1.0.test3_arm64.deb \
+            > INPUT-SHA256SUMS
+          sha256sum --strict -c INPUT-SHA256SUMS
+          gh api repos/ManiMaran420/Axion-LuCI/commits/v0.1.0-test3 --jq .sha \
+            | grep -Fx 4d25419a41a14d71a21d9cdbf66c94964b72c1f7
+      - name: Fetch corresponding source for authorized publication
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
+        env:
+          GH_TOKEN: ${{ secrets.AXION_LUCI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/axion-input"
+          gh release download v0.1.0-test3 --repo ManiMaran420/Axion-LuCI --pattern 'axion-luci-0.1.0-test3-sources.tar.gz'
+          echo '98e52301235cba1a6f64d4cfc3c4ae56bed79e24856da5584273e422eebeb186  axion-luci-0.1.0-test3-sources.tar.gz' | sha256sum --strict -c -
+          gh api repos/ManiMaran420/Axion-LuCI/tarball/4d25419a41a14d71a21d9cdbf66c94964b72c1f7 > axion-luci-integration-source.tar.gz
+          tar -tzf axion-luci-integration-source.tar.gz > /dev/null
+      - name: Install build inputs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git curl jq apt-utils dpkg-dev gnupg device-tree-compiler
+          df -h
+          free -h
+      - name: Fetch and verify pinned TEST App Store
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          lock=firmware/r3mini/stack/appstore-lock.json
+          gh release download "$(jq -r .tag "$lock")" --repo ManiMaran420/Axion-LuCI-AppStore --pattern axion-prebuilt-arm64.tar.gz --dir "$RUNNER_TEMP/axion-input"
+          python3 firmware/r3mini/stack/prepare-appstore.py "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" "$RUNNER_TEMP/appstore-verified" "$lock"
+      - name: Build native Armbian router and NAS image
+        run: |
+          set -euo pipefail
+          sudo bash firmware/r3mini/stack/build.sh "$RUNNER_TEMP/axion-input/axion-luci_0.1.0.test3_arm64.deb" "$RUNNER_TEMP/axion-input/axion-prebuilt-arm64.tar.gz" >"$RUNNER_TEMP/axion-build.log" 2>&1
+          find output/images -maxdepth 1 -type f -name '*.img*' -size +100M -print | grep -E '\.img(\.xz|\.gz)?$'
+      - uses: actions/upload-artifact@v6
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.publish_test
+        with:
+          name: native-build-log
+          path: ${{ runner.temp }}/axion-build.log
+          if-no-files-found: warn
+      - name: Verify the compressed TEST image
+        run: sudo bash firmware/r3mini/stack/verify-output.sh output/images
+      - name: Record candidate provenance and checksums
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/axion-release"
+          uid=$(id -u)
+          gid=$(id -g)
+          sudo bash firmware/r3mini/stack/stage-output.sh output/images "$stage" "$uid" "$gid" "$(git rev-parse HEAD)"
+          (cd "$stage" && sha256sum --strict -c SHA256SUMS)
+          evidence="$stage/test-evidence"
+          mkdir -p "$evidence/source"
+          overlay=userpatches/overlay/axion-stack
+          install_evidence() {
+            sudo install -m 0644 -o "$uid" -g "$gid" "$overlay/$1" "$evidence/$2"
+          }
+          install_evidence luci/source.txt luci-source.txt
+          cp firmware/r3mini/stack/appstore-lock.json "$evidence/"
+          install_evidence appstore/source.txt appstore-source.txt
+          install_evidence appstore/package-names.txt package-names.txt
+          install_evidence casaos/catalog-source.txt catalog-source.txt
+          install_evidence casaos/releases.sha256 casaos-SHA256SUMS
+          install_evidence fan/source.txt fan-source.txt
+          cp "$RUNNER_TEMP/axion-input/"*.tar.gz "$evidence/source/"
+          (cd "$evidence/source" && sha256sum -- *.tar.gz > SHA256SUMS)
+          printf '%s\n' 'TEST ONLY: native LuCI control writes are disabled until local opt-in. Board boot and routing remain unvalidated.' > "$evidence/STATUS.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test
+        with:
+          name: TEST-Axion-OS-native-candidate-evidence
+          path: ${{ runner.temp }}/axion-release/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
