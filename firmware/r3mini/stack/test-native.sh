@@ -17,6 +17,8 @@ grep -q 'IPAddressAllow=localhost' gateway-local.conf
 bash -n ../../../extensions/axion-r3-check.sh
 grep -q "ENABLE_EXTENSIONS=docker-ce,axion-r3-check" build.sh
 python3 test-image.py
+bash -n stage-output.sh
+bash test-stage.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 python3 -m py_compile prepare-appstore.py

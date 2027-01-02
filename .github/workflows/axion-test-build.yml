@@ -99,7 +99,7 @@ jobs:
       - name: Install build inputs
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git curl jq apt-utils dpkg-dev gnupg
+          sudo apt-get install -y --no-install-recommends git curl jq apt-utils dpkg-dev gnupg device-tree-compiler
           df -h
           free -h
       - name: Fetch and verify pinned TEST App Store
@@ -121,31 +121,38 @@ jobs:
           name: native-build-log
           path: ${{ runner.temp }}/axion-build.log
           if-no-files-found: warn
+      - name: Verify the compressed TEST image
+        run: sudo bash firmware/r3mini/stack/verify-output.sh output/images
       - name: Record candidate provenance and checksums
         if: github.event_name == 'workflow_dispatch' && inputs.publish_test
         run: |
           set -euo pipefail
-          mkdir -p test-evidence/source
-          git rev-parse HEAD > test-evidence/source-commit.txt
-          cp userpatches/overlay/axion-stack/luci/source.txt test-evidence/luci-source.txt
-          cp firmware/r3mini/stack/appstore-lock.json test-evidence/
-          cp userpatches/overlay/axion-stack/appstore/source.txt test-evidence/appstore-source.txt
-          cp userpatches/overlay/axion-stack/appstore/package-names.txt test-evidence/
-          cp userpatches/overlay/axion-stack/casaos/catalog-source.txt test-evidence/
-          cp userpatches/overlay/axion-stack/casaos/releases.sha256 test-evidence/casaos-SHA256SUMS
-          cp userpatches/overlay/axion-stack/fan/source.txt test-evidence/fan-source.txt
-          cp "$RUNNER_TEMP/axion-input/"*.tar.gz test-evidence/source/
-          (cd test-evidence/source && sha256sum -- *.tar.gz > SHA256SUMS)
-          printf '%s\n' 'TEST ONLY: native LuCI control writes are disabled until local opt-in. Board boot and routing remain unvalidated.' > test-evidence/STATUS.txt
-          cd output/images
-          find . -maxdepth 1 -type f \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' \) -print0 | sort -z | xargs -0 -r sha256sum > ../../test-evidence/SHA256SUMS
-          test -s ../../test-evidence/SHA256SUMS
+          stage="$RUNNER_TEMP/axion-release"
+          uid=$(id -u)
+          gid=$(id -g)
+          sudo bash firmware/r3mini/stack/stage-output.sh output/images "$stage" "$uid" "$gid" "$(git rev-parse HEAD)"
+          (cd "$stage" && sha256sum --strict -c SHA256SUMS)
+          evidence="$stage/test-evidence"
+          mkdir -p "$evidence/source"
+          overlay=userpatches/overlay/axion-stack
+          install_evidence() {
+            sudo install -m 0644 -o "$uid" -g "$gid" "$overlay/$1" "$evidence/$2"
+          }
+          install_evidence luci/source.txt luci-source.txt
+          cp firmware/r3mini/stack/appstore-lock.json "$evidence/"
+          install_evidence appstore/source.txt appstore-source.txt
+          install_evidence appstore/package-names.txt package-names.txt
+          install_evidence casaos/catalog-source.txt catalog-source.txt
+          install_evidence casaos/releases.sha256 casaos-SHA256SUMS
+          install_evidence fan/source.txt fan-source.txt
+          cp "$RUNNER_TEMP/axion-input/"*.tar.gz "$evidence/source/"
+          (cd "$evidence/source" && sha256sum -- *.tar.gz > SHA256SUMS)
+          printf '%s\n' 'TEST ONLY: native LuCI control writes are disabled until local opt-in. Board boot and routing remain unvalidated.' > "$evidence/STATUS.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'workflow_dispatch' && inputs.publish_test
         with:
           name: TEST-Axion-OS-native-candidate-evidence
-          path: |
-            test-evidence/
-            output/images/
+          path: ${{ runner.temp }}/axion-release/
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
